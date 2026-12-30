@@ -15,7 +15,7 @@ const ICONS = {
   file: '<path d="M6 3h8l5 5v13H6zM14 3v5h5"/>',
   photo: '<path d="M3 5h18v14H3zM3 16l5-5 5 5 3-3 5 5"/><circle cx="16" cy="9" r="1.5"/>',
   lock: '<path d="M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4"/>',
-  open: '<path d="M5 11h14v10H5zM8 11V7a4 4 0 0 1 7.5-2"/>',
+  open: '<path d="M3 11h12v10H3zM12 11V7a4 4 0 0 1 8 0v3"/>',
   dots: '<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   back: '<path d="M15 5l-7 7 7 7"/>',
@@ -171,18 +171,18 @@ const fmtDate = (t) => {
   return today ? d.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' });
 };
 const fmtSize = (n) => n < 1e6 ? `${Math.max(1, Math.round(n / 1000))} KB` : `${(n / 1e6).toFixed(1).replace('.', ',')} MB`;
-const iconOf = (v) => v.locked && v.isVault ? 'lock' : v.type === 'file' ? (v.mime.startsWith('image/') ? 'photo' : 'file') : v.type;
+const iconOf = (v) => v.type === 'file' ? (v.mime.startsWith('image/') ? 'photo' : 'file') : v.type;
 
 function row(v) {
   let sub;
-  if (v.type === 'folder') sub = v.locked ? 'Protegida' : plural(store.children(v.id).length);
+  if (v.type === 'folder') sub = v.locked ? (v.isVault ? 'Con contraseña · cerrada' : 'Protegida') : (v.isVault ? 'Con contraseña · abierta · ' : '') + plural(store.children(v.id).length);
   else if (v.locked) sub = 'Protegido · ' + fmtDate(v.updated);
   else sub = `${fmtDate(v.updated)} · ${v.type === 'file' ? fmtSize(v.size) : (v.name ? v.snippet : v.snippet.split('\n').slice(1).join(' ')).trim() || 'Sin más texto'}`;
   const name = title(v);
   return h('div', { className: 'row' + (v.id === current ? ' on' : '') },
     h('button', { className: 'go', onclick: () => special === 'trash' ? trashMenu(v) : v.type === 'folder' ? goFolder(v.id) : goItem(v.id) },
       icon(iconOf(v)), h('span', { className: 't' }, h('b', { textContent: name }), h('small', { textContent: sub })),
-      v.isVault && !v.locked && icon('open')),
+      v.isVault && h('span', { className: 'pad' + (v.locked ? '' : ' off'), title: v.locked ? 'Con contraseña, cerrada' : 'Con contraseña, abierta ahora' }, icon(v.locked ? 'lock' : 'open'))),
     h('button', { className: 'icon', 'aria-label': `Opciones de ${name}`, onclick: () => special === 'trash' ? trashMenu(v) : itemMenu(v.id) }, icon('dots')));
 }
 const plural = (n) => n === 0 ? 'Vacía' : n === 1 ? '1 elemento' : `${n} elementos`;
@@ -200,6 +200,7 @@ function renderList() {
   crumbs.replaceChildren(...special
     ? [crumb('Todas', () => goFolder(null)), '›', crumb('Papelera', () => {}, true)]
     : [crumb('Todas', () => goFolder(null), !folder), ...path.flatMap((r, i) => ['›', crumb(title(store.view(r.id)), () => goFolder(r.id), i === path.length - 1)])]);
+  if (folder || special) crumbs.prepend(h('button', { className: 'icon up', title: 'Volver', 'aria-label': 'Volver atrás', onclick: () => goFolder(special ? null : store.items.get(folder)?.parentId) }, icon('back')));
   const locked = folder && store.isLocked(folder);
   $('#adds').hidden = !!special || !!locked;
   if (query) return search();
@@ -241,7 +242,8 @@ function unlockForm(vault, key) {
       err.textContent = x instanceof store.AppError ? x.message : 'No se ha podido abrir.';
       btn.disabled = false; btn.textContent = 'Abrir'; pw.select();
     }
-  } }, icon('lock'), h('h2', { textContent: title(v) }), h('p', { textContent: 'Está encriptado. Escribe su contraseña.' }), withEye(pw), err, btn);
+  } }, icon('lock'), h('h2', { textContent: title(v) }), h('p', { textContent: 'Está encriptado. Escribe su contraseña.' }), withEye(pw), err, btn,
+    h('button', { type: 'button', className: 'btn', onclick: () => goFolder(store.items.get(vault)?.parentId) }, icon('back'), 'Volver'));
 }
 
 // ---------- detalle ----------
@@ -606,13 +608,37 @@ async function rename(v) {
 async function moveTo(v) {
   await flush();
   const inside = new Set([v.id, ...store.descendants(v.id)]);
-  const options = [{ value: '', label: 'Todas (sin carpeta)' }];
+  const ownPw = [...inside].some((i) => store.items.get(i).lock); // no cabe en otra carpeta protegida
+  const options = [];
   for (const r of store.items.values()) {
-    if (r.type !== 'folder' || inside.has(r.id) || store.inTrash(r.id) || store.isLocked(r.id)) continue;
-    options.push({ value: r.id, label: store.ancestors(r.id).map((a) => title(store.view(a.id))).join(' › ') });
+    if (r.type !== 'folder' || inside.has(r.id) || r.id === v.parentId || store.inTrash(r.id)) continue;
+    const vault = store.vaultOf(r.id), locked = store.isLocked(r.id);
+    if (vault && (ownPw || (locked && vault !== r.id))) continue;
+    options.push({ value: r.id, label: store.ancestors(r.id).map((a) => title(store.view(a.id))).join(' › ') + (locked ? ' 🔒 pide contraseña' : vault ? ' 🔒' : '') });
   }
-  options.sort((a, b) => !!a.value - !!b.value || a.label.localeCompare(b.label, 'es'));
-  const ok = await form({ title: `Mover «${title(v)}»`, text: v.vault && !v.isVault ? 'Si lo sacas de su carpeta protegida, dejará de estar encriptado.' : 'Las carpetas bloqueadas no aparecen: ábrelas primero.', fields: [{ name: 'to', label: 'Carpeta', options }], ok: 'Mover', submit: ({ to }) => store.move(v.id, to || null) });
+  options.sort((a, b) => a.label.localeCompare(b.label, 'es'));
+  if (v.parentId) options.push({ value: 'root', label: 'Todas (sin carpeta)' });
+  if (!options.length) throw new store.AppError('No hay otra carpeta. Crea una primero con el botón «Carpeta».');
+  options.unshift({ value: '', label: 'Elige una carpeta…' });
+  let to = null;
+  let ok = await form({
+    title: `Mover «${title(v)}»`,
+    text: ownPw ? 'Lleva su propia contraseña, así que no puede ir dentro de otra carpeta protegida.'
+      : v.vault ? 'Las carpetas con 🔒 están protegidas. Si lo llevas a una sin 🔒, dejará de estar encriptado.' : 'Las carpetas con 🔒 están protegidas con contraseña.',
+    fields: [{ name: 'to', label: 'Carpeta', options }], ok: 'Mover',
+    submit: async (f) => {
+      if (!f.to) throw new store.AppError('Elige una carpeta de la lista.');
+      to = f.to === 'root' ? null : f.to;
+      if (!to || !store.isLocked(to)) await store.move(v.id, to);
+    },
+  });
+  if (ok && to && store.isLocked(to)) {
+    ok = await form({
+      title: `Abrir «${title(store.view(to))}»`, text: 'Escribe la contraseña de esa carpeta para poder guardar dentro.',
+      fields: [{ name: 'p', label: 'Contraseña', type: 'password' }], ok: 'Abrir y mover',
+      submit: async ({ p }) => { await store.unlock(to, p); touch(); await store.move(v.id, to); },
+    });
+  }
   if (ok) { toast('Movido'); await route(); }
 }
 
@@ -664,7 +690,7 @@ async function toImg(bytes, name, mime) {
 }
 const importMenu = () => dialog((close) => [
   h('h2', { textContent: 'Importar notas' }),
-  h('p', { textContent: `Se guardan en ${folder ? `«${title(store.view(folder))}»` : 'una carpeta nueva'}. Los originales no se tocan.` }),
+  h('p', { textContent: `Se guardan en ${folder ? `«${title(store.view(folder))}»${store.vaultOf(folder) ? ', protegida con contraseña' : ', que no tiene contraseña'}` : 'una carpeta nueva sin contraseña'}. ${folder && store.vaultOf(folder) ? '' : 'Si llevan claves, entra antes en una carpeta protegida. '}Los originales no se tocan.` }),
   h('dl', { className: 'how' }, [
     ['Google Drive', 'Elige los archivos desde Drive en la ventana que se abre. Un documento de Google hay que descargarlo antes como Word (.docx).'],
     ['Google Keep', 'En takeout.google.com descarga solo Keep y elige aquí el ZIP.'],
