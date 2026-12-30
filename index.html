@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; frame-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>Notas David</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f5f6f8">
+<script src="js/theme.js"></script>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <header class="bar">
+      <button id="home" class="brand">Notas David</button>
+      <span class="grow"></span>
+      <a id="claude" class="btn small" href="https://claude.ai/new" target="_blank" rel="noopener noreferrer" title="Hablar con Claude"></a>
+      <button id="lockall" class="btn small" hidden>Bloquear</button>
+      <button id="more" class="icon" aria-label="Más opciones"></button>
+    </header>
+    <div class="search"><input id="q" type="search" placeholder="Buscar en las notas" aria-label="Buscar en las notas" autocomplete="off"></div>
+    <nav id="crumbs" aria-label="Carpeta actual"></nav>
+    <div id="list"></div>
+    <footer id="adds">
+      <button id="addnote" class="btn primary"></button>
+      <button id="addfolder" class="btn"></button>
+      <button id="addfile" class="btn"></button>
+    </footer>
+  </aside>
+  <main id="detail"></main>
+</div>
+<div id="print"></div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
