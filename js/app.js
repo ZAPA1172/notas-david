@@ -175,9 +175,9 @@ const iconOf = (v) => v.type === 'file' ? (v.mime.startsWith('image/') ? 'photo'
 
 function row(v) {
   let sub;
-  if (v.type === 'folder') sub = v.locked ? (v.isVault ? 'Con contraseña · cerrada' : 'Protegida') : (v.isVault ? 'Con contraseña · abierta · ' : '') + plural(store.children(v.id).length);
-  else if (v.locked) sub = 'Protegido · ' + fmtDate(v.updated);
-  else sub = `${fmtDate(v.updated)} · ${v.type === 'file' ? fmtSize(v.size) : (v.name ? v.snippet : v.snippet.split('\n').slice(1).join(' ')).trim() || 'Sin más texto'}`;
+  if (v.type === 'folder') sub = 'Carpeta · ' + (v.locked ? 'cerrada con contraseña' : plural(store.children(v.id).length).toLowerCase());
+  else if (v.locked) sub = v.type === 'note' ? 'Nota · cerrada con contraseña' : 'Archivo · cerrado con contraseña';
+  else sub = `${v.type === 'note' ? 'Nota' : 'Archivo'} · ${fmtDate(v.updated)} · ${v.type === 'file' ? fmtSize(v.size) : (v.name ? v.snippet : v.snippet.split('\n').slice(1).join(' ')).trim() || 'Sin más texto'}`;
   const name = title(v);
   return h('div', { className: 'row' + (v.id === current ? ' on' : '') },
     h('button', { className: 'go', onclick: () => special === 'trash' ? trashMenu(v) : v.type === 'folder' ? goFolder(v.id) : goItem(v.id) },
@@ -630,13 +630,22 @@ async function moveTo(v) {
       r.f?.isVault && h('span', { className: 'pad' + (r.f.locked ? '' : ' off') }, icon(r.f.locked ? 'lock' : 'open')));
     return [
       h('h2', { textContent: `Mover «${title(v)}»` }),
-      h('p', { textContent: rows.length ? 'Pulsa la carpeta donde quieres ponerlo.' : 'No tienes otras carpetas. Crea una con el botón «Carpeta».' }),
+      h('p', { textContent: 'Pulsa la carpeta donde quieres ponerlo. Aquí solo salen carpetas, no notas.' }),
+      h('button', { className: 'btn', onclick: () => close({ make: true }) }, icon('folder'), 'Crear una carpeta nueva'),
       h('div', { className: 'dests' }, rows.map(item), v.parentId && item({ id: null, name: 'Todas (sin carpeta)', path: '', no: '' })),
       h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Cancelar', onclick: () => close(null) })),
     ];
   });
   if (!pick) return;
-  const { to } = pick;
+  let { to } = pick;
+  if (pick.make) {
+    to = await form({ title: 'Carpeta nueva', fields: [{ name: 'n', label: 'Nombre' }], ok: 'Crear y mover', submit: ({ n }) => {
+      if (!n.trim()) throw new store.AppError('Escribe un nombre.');
+      return store.create({ type: 'folder', name: n.trim() });
+    } });
+    if (!to) return;
+    renderList();
+  }
   const where = to ? title(store.view(to)) : 'Todas';
   if (to && store.isLocked(to)) {
     if (!await form({
