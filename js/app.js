@@ -605,41 +605,53 @@ async function rename(v) {
   } });
   if (ok) await route();
 }
+// Enseña todas las carpetas: la que no sirve sale apagada y dice por qué.
 async function moveTo(v) {
   await flush();
   const inside = new Set([v.id, ...store.descendants(v.id)]);
-  const ownPw = [...inside].some((i) => store.items.get(i).lock); // no cabe en otra carpeta protegida
-  const options = [];
+  const ownPw = [...inside].some((i) => store.items.get(i).lock);
+  const rootOf = (id) => store.ancestors(id)[0]?.id;
+  const rows = [];
   for (const r of store.items.values()) {
-    if (r.type !== 'folder' || inside.has(r.id) || r.id === v.parentId || store.inTrash(r.id)) continue;
-    const vault = store.vaultOf(r.id), locked = store.isLocked(r.id);
-    if (vault && (ownPw || (locked && vault !== r.id))) continue;
-    options.push({ value: r.id, label: store.ancestors(r.id).map((a) => title(store.view(a.id))).join(' › ') + (locked ? ' 🔒 pide contraseña' : vault ? ' 🔒' : '') });
+    if (r.type !== 'folder' || store.inTrash(r.id)) continue;
+    const f = store.view(r.id);
+    if (f.locked && !f.isVault) continue; // dentro de una cerrada: ni el nombre se puede leer
+    const path = store.ancestors(r.id).slice(0, -1).map((a) => title(store.view(a.id))).join(' › ');
+    const no = r.id === v.id ? 'Es la que estás moviendo' : inside.has(r.id) ? 'Está dentro de lo que mueves'
+      : r.id === v.parentId ? 'Ya está aquí' : ownPw && f.vault ? 'No se puede: lo que mueves ya lleva su propia contraseña' : '';
+    rows.push({ id: r.id, f, name: title(f), path, no, near: rootOf(r.id) === rootOf(v.id) });
   }
-  options.sort((a, b) => a.label.localeCompare(b.label, 'es'));
-  if (v.parentId) options.push({ value: 'root', label: 'Todas (sin carpeta)' });
-  if (!options.length) throw new store.AppError('No hay otra carpeta. Crea una primero con el botón «Carpeta».');
-  options.unshift({ value: '', label: 'Elige una carpeta…' });
-  let to = null;
-  let ok = await form({
-    title: `Mover «${title(v)}»`,
-    text: ownPw ? 'Lleva su propia contraseña, así que no puede ir dentro de otra carpeta protegida.'
-      : v.vault ? 'Las carpetas con 🔒 están protegidas. Si lo llevas a una sin 🔒, dejará de estar encriptado.' : 'Las carpetas con 🔒 están protegidas con contraseña.',
-    fields: [{ name: 'to', label: 'Carpeta', options }], ok: 'Mover',
-    submit: async (f) => {
-      if (!f.to) throw new store.AppError('Elige una carpeta de la lista.');
-      to = f.to === 'root' ? null : f.to;
-      if (!to || !store.isLocked(to)) await store.move(v.id, to);
-    },
+  // primero las carpetas de fuera, que suelen ser el destino
+  rows.sort((a, b) => !!a.no - !!b.no || a.near - b.near || !!a.path - !!b.path || `${a.path} ${a.name}`.localeCompare(`${b.path} ${b.name}`, 'es'));
+  const pick = await dialog((close) => {
+    const item = (r) => h('button', { className: 'dest', disabled: !!r.no, onclick: () => close({ to: r.id }) },
+      icon('folder'), h('span', { className: 't' }, h('b', { textContent: r.name }),
+        h('small', { textContent: [r.no, r.path && `Dentro de ${r.path}`, r.f?.isVault && (r.f.locked ? 'Pide contraseña' : 'Con contraseña')].filter(Boolean).join(' · ') })),
+      r.f?.isVault && h('span', { className: 'pad' + (r.f.locked ? '' : ' off') }, icon(r.f.locked ? 'lock' : 'open')));
+    return [
+      h('h2', { textContent: `Mover «${title(v)}»` }),
+      h('p', { textContent: rows.length ? 'Pulsa la carpeta donde quieres ponerlo.' : 'No tienes otras carpetas. Crea una con el botón «Carpeta».' }),
+      h('div', { className: 'dests' }, rows.map(item), v.parentId && item({ id: null, name: 'Todas (sin carpeta)', path: '', no: '' })),
+      h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Cancelar', onclick: () => close(null) })),
+    ];
   });
-  if (ok && to && store.isLocked(to)) {
-    ok = await form({
-      title: `Abrir «${title(store.view(to))}»`, text: 'Escribe la contraseña de esa carpeta para poder guardar dentro.',
+  if (!pick) return;
+  const { to } = pick;
+  const where = to ? title(store.view(to)) : 'Todas';
+  if (to && store.isLocked(to)) {
+    if (!await form({
+      title: `Abrir «${where}»`, text: 'Escribe la contraseña de esa carpeta para poder guardar dentro.',
       fields: [{ name: 'p', label: 'Contraseña', type: 'password' }], ok: 'Abrir y mover',
       submit: async ({ p }) => { await store.unlock(to, p); touch(); await store.move(v.id, to); },
-    });
+    })) return;
+  } else {
+    if (v.vault && !v.isVault && !(to && store.vaultOf(to)) && !await form({
+      title: '¿Quitarle la protección?', text: `«${where}» no tiene contraseña. Si lo mueves ahí, dejará de estar encriptado.`, ok: 'Mover sin contraseña', danger: true,
+    })) return;
+    await store.move(v.id, to);
   }
-  if (ok) { toast('Movido'); await route(); }
+  toast(`Movido a «${where}»`);
+  await route();
 }
 
 const newPwFields = [
