@@ -203,6 +203,7 @@ function renderList() {
   if (folder || special) crumbs.prepend(h('button', { className: 'icon up', title: 'Volver', 'aria-label': 'Volver atrás', onclick: () => goFolder(special ? null : store.items.get(folder)?.parentId) }, icon('back')));
   const locked = folder && store.isLocked(folder);
   $('#adds').hidden = !!special || !!locked;
+  $('#addfolder span').textContent = folder ? 'Subcarpeta' : 'Carpeta';
   if (query) return search();
   if (locked) return list.replaceChildren(current
     ? h('div', { className: 'empty' }, h('h2', { textContent: 'Carpeta bloqueada' }))
@@ -541,14 +542,20 @@ const addNote = act(async () => {
   clearQuery();
   goItem(await store.create({ type: 'note', parentId: folder, body: '' }));
 });
-const addFolder = act(async () => {
-  const parentId = folder;
-  const id = await form({ title: 'Nueva carpeta', fields: [{ name: 'n', label: 'Nombre' }], ok: 'Crear', submit: ({ n }) => {
-    if (!n.trim()) throw new store.AppError('Escribe un nombre.');
-    return store.create({ type: 'folder', parentId, name: n.trim() });
-  } });
-  if (id) { clearQuery(); goFolder(id); }
-});
+const newFolderIn = async (parentId) => {
+  const id = await form({
+    title: parentId ? 'Nueva subcarpeta' : 'Nueva carpeta', text: parentId ? `Se crea dentro de «${title(store.view(parentId))}».` : '',
+    fields: [{ name: 'n', label: 'Nombre' }], ok: 'Crear', submit: ({ n }) => {
+      if (!n.trim()) throw new store.AppError('Escribe un nombre.');
+      return store.create({ type: 'folder', parentId, name: n.trim() });
+    },
+  });
+  if (!id) return;
+  clearQuery();
+  toast('Carpeta creada');
+  if (folder === parentId && !current) renderList(); else goFolder(parentId);
+};
+const addFolder = act(() => newFolderIn(folder));
 const addFiles = act(async (files) => {
   const parentId = folder;
   let last;
@@ -570,11 +577,12 @@ function itemMenu(id) {
   const folderish = v.type === 'folder';
   const nameLocked = v.locked && !v.isVault;
   return menu(title(v), [
-    !v.locked && ['share', folderish ? 'Compartir carpeta' : 'Compartir o guardar', () => share(id)],
+    folderish && !v.locked && ['folder', 'Crear una subcarpeta dentro', () => newFolderIn(id)],
+    !nameLocked && ['move', 'Mover a otra carpeta', () => moveTo(v)],
+    !v.locked && ['share', folderish ? 'Compartir carpeta con otra app' : 'Compartir con otra app', () => share(id)],
     !v.locked && ['print', folderish ? 'Imprimir carpeta' : 'Imprimir', () => printItem(id)],
     v.type === 'file' && !v.locked && NOTE_FILE.test(v.name) && ['note', 'Convertir en nota', () => toNote(v)],
     !nameLocked && ['edit', 'Cambiar nombre', () => rename(v)],
-    !nameLocked && ['move', 'Mover a otra carpeta', () => moveTo(v)],
     !v.vault && ['lock', 'Proteger con contraseña', () => protect(v)],
     v.isVault && !v.locked && ['lock', 'Bloquear ahora', () => lockVaults([id])],
     v.isVault && ['edit', 'Cambiar contraseña', () => changePw(v)],
@@ -1024,7 +1032,7 @@ const mainMenu = () => menu('Notas', [
 $('#more').append(icon('dots'));
 $('#claude').append(icon('chat'), h('span', { textContent: 'Claude' }));
 $('#addnote').append(icon('plus'), 'Nota');
-$('#addfolder').append(icon('folder'), 'Carpeta');
+$('#addfolder').append(icon('folder'), h('span', { textContent: 'Carpeta' }));
 $('#addfile').append(icon('photo'), 'Archivo');
 $('#home').onclick = () => { clearQuery(); goFolder(null); };
 $('#more').onclick = mainMenu;
