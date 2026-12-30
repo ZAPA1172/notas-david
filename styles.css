@@ -147,3 +147,10 @@ dialog label input:not([type=checkbox]),dialog label select{margin-top:4px;font-
 dialog label .pw input:not([type=checkbox]){margin-top:0}
 dialog label .pw{margin-top:4px}
 .eye{position:absolute;right:0;top:0}
+.dests{display:grid;gap:4px;max-height:min(50vh,26rem);overflow:auto;margin:0 -8px}
+.dest{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:8px;text-align:left;border-radius:10px}
+.dest:not(:disabled):hover{background:var(--hover)}
+.dest:disabled{opacity:.55}
+.dest .t{flex:1;min-width:0}
+.dest b,.dest small{display:block;overflow-wrap:anywhere}
+.dest small{color:var(--soft)}
