@@ -357,8 +357,11 @@ function renderList() {
   if (folder || special || inNotes) crumbs.prepend(h('button', { className: 'icon up', title: 'Volver', 'aria-label': 'Volver atrás', onclick: () => goFolder(special || inNotes ? null : store.items.get(folder)?.parentId) }, icon('back')));
   const locked = folder && store.isLocked(folder);
   $('#adds').hidden = !!special || !!locked;
-  $('#addnote').hidden = !folder && !inNotes; // en el inicio está en la fila «Notas»
-  $('#addfolder').hidden = $('#addfile').hidden = inNotes;
+  // en el inicio, «Nota» ocupa el sitio de «Archivo», que está en ⋯
+  const home = !folder && !inNotes;
+  $('#addnote').classList.toggle('last', home);
+  $('#addfolder').hidden = inNotes;
+  $('#addfile').hidden = inNotes || home;
   $('#addfolder span').textContent = folder ? 'Subcarpeta' : 'Carpeta';
   if (!special && !locked && !query) crumbs.append(h('button', { className: 'crumb order', title: 'Cambiar el orden', onclick: orderMenu }, icon('sort'), 'Ordenar'));
   if (query) return search();
@@ -1659,6 +1662,7 @@ const mainMenu = () => menu('Notas', [
   ['sync', 'Reiniciar la app', restart],
   !installed() && ['down', 'Instalar como app, con su icono', install],
   !special && !(folder && store.isLocked(folder)) && ['up', 'Importar notas de otras apps', importMenu],
+  !folder && !special && !inNotes && ['photo', 'Añadir foto o archivo', () => pickFiles('', addFiles)],
   canCapture() && !special && !(folder && store.isLocked(folder)) && ['shot', 'Captura de pantalla', async () => { const f = await screenshot(); if (f) await addFiles([f]); }],
   ['down', 'Hacer copia de seguridad', async () => {
     await flush();
