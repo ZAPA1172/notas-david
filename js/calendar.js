@@ -1,6 +1,6 @@
 // Calendario: enseña las citas de Google Calendar, solo para leer.
 // El ID de cliente, el permiso (dura una hora) y qué calendarios se ven se guardan solo en
-// este aparato. Las citas no se guardan: están en memoria mientras la app está abierta.
+// este aparato. También las últimas citas vistas de los meses cercanos, para verlas sin conexión.
 const SCOPE = 'https://www.googleapis.com/auth/calendar.readonly';
 const API = 'https://www.googleapis.com/calendar/v3/';
 const GSI = 'https://accounts.google.com/gsi/client';
@@ -113,6 +113,23 @@ async function all(path, params) {
   return out;
 }
 
+// ---------- citas guardadas, para verlas sin conexión ----------
+let savedAt = 0, stale = false; // stale: lo que hay es de otro día y falta ponerlo al día
+const nearKeys = () => [-1, 0, 1, 2, 3].map((n) => keyOf(addMonths(new Date(), n)));
+function keep() {
+  const near = nearKeys(), months = [...cache].filter(([k]) => near.includes(k.slice(k.lastIndexOf('|') + 1)));
+  const data = (small) => JSON.stringify({ at: Date.now(), calendars, months: months.map(([k, m]) => [k, m.events.map(({ cal, text, ...e }) => ({ ...e, cal: cal.id, text: small ? '' : text }))]) });
+  for (const small of [false, true]) try { localStorage.setItem('cal-citas', data(small)); savedAt = Date.now(); return; } catch { /* no cabe: sin las descripciones */ }
+}
+function recall() {
+  const d = get('citas');
+  if (!get('usado') || !Array.isArray(d?.calendars) || !Array.isArray(d.months)) return;
+  const byId = new Map(d.calendars.map((c) => [c.id, c]));
+  calendars = d.calendars; savedAt = d.at; stale = true;
+  cache = new Map(d.months.map(([k, list]) => [k, { at: 0, events: list.filter((e) => byId.has(e.cal)).map((e) => ({ ...e, cal: byId.get(e.cal) })) }]));
+}
+const savedText = () => savedAt && calendars ? ` Estas son las citas que guardé el ${new Date(savedAt).toLocaleDateString('es', { day: 'numeric', month: 'long' })} a las ${hour(savedAt)}.` : '';
+
 const shown = (c) => get('ver', {})[c.id] ?? c.on;
 const visible = () => (calendars || []).filter(shown);
 
@@ -153,7 +170,7 @@ async function load(force = false) {
   loading++;
   render();
   try {
-    if (!calendars || force) {
+    if (!calendars || force || stale) {
       const list = await all('users/me/calendarList', { maxResults: '250', fields: 'nextPageToken,items(id,summary,summaryOverride,backgroundColor,selected,primary,accessRole)' });
       if (mine !== run) return;
       calendars = list.map((c) => ({
@@ -177,7 +194,7 @@ async function load(force = false) {
         cache.set(key, { at: Date.now(), events: items.map((e) => readEvent(e, c)).filter(Boolean) });
       } catch (e) { if (mine === run) { failed.add(c.id); errors.push(e); } }
     })));
-    if (mine === run && errors.length) problem = explain(errors[0]);
+    if (mine === run) { if (errors.length) problem = explain(errors[0]); else { stale = false; keep(); } }
   } catch (e) {
     if (mine === run) problem = explain(e);
   } finally {
@@ -189,6 +206,7 @@ const refresh = () => load(true);
 
 function forget() { // borra de este aparato todo lo que vino de Google
   run++;
+  savedAt = 0; stale = false; set('citas', null);
   calendars = null; cache = new Map(); failed = new Set(); problem = '';
   set('permiso', null); set('ver', null); set('usado', null); set('conectado', null);
 }
@@ -263,7 +281,7 @@ function showDay(n) {
     h('h2', { textContent: longDay(n) }),
     list.length ? h('div', { className: 'menu' }, list.map((e) => h('button', { className: e.no ? 'calno' : '', onclick: () => close(e) }, dot(e.cal),
       h('span', { className: 't' }, h('b', { textContent: e.name }), h('small', { textContent: hours(e, n) })))))
-      : h('p', { textContent: token() ? 'No hay citas este día.' : 'Conecta Google Calendar para ver tus citas.' }),
+      : h('p', { textContent: token() ? 'No hay citas este día.' : calendars ? 'No tengo citas guardadas de este día.' : 'Conecta Google Calendar para ver tus citas.' }),
     h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Cerrar', onclick: () => close(null) })),
   ]).then((e) => e && showEvent(e));
 }
@@ -332,7 +350,7 @@ function drawHome() {
   const nowNo = Date.now(), next = eventsIn([firstOf(new Date()), addMonths(firstOf(new Date()), 1)]).sort((a, b) => Math.max(a.from, today) - Math.max(b.from, today) || byTime(a, b)).find((e) => !e.no && e.to >= today && !(e.end && e.end < nowNo));
   const strip = h('button', { className: 'calstrip', 'aria-label': 'Calendario, abrir o cerrar', 'aria-expanded': String(!folded), onclick: () => { folded = !folded; drawHome(); } }, icon('cal'),
     h('b', { textContent: new Date().toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' }) }),
-    h('span', { textContent: next ? `${next.from > today ? dateOf(next.from).toLocaleDateString('es', { weekday: 'short', day: 'numeric' }) + ': ' : ''}${next.name}` : token() ? (loading ? '' : 'Sin citas próximas') : 'Calendario' }), icon('back'));
+    h('span', { textContent: next ? `${next.from > today ? dateOf(next.from).toLocaleDateString('es', { weekday: 'short', day: 'numeric' }) + ': ' : ''}${next.name}` : token() || calendars ? (loading ? '' : 'Sin citas próximas') : 'Calendario' }), icon('back'));
   home.classList.toggle('folded', folded);
   home.replaceChildren(...[strip,
     h('div', { className: 'homehead' }, h('h2', { textContent: 'Calendario' }),
@@ -344,7 +362,7 @@ function drawHome() {
       pick: (n) => { homeDay = homeDay === n ? null : n; homeMonth = firstOf(dateOf(n)); load(); },
     }),
     drawNotice(),
-    token() && h('div', { className: 'agenda' },
+    (token() || calendars) && h('div', { className: 'agenda' },
       days.map(([n, list]) => h('section', {}, h('h3', { textContent: cap(name(n)) }),
         list.length ? list.map((e) => h('button', { className: e.no ? 'calno' : '', onclick: () => showEvent(e) }, dot(e.cal),
           h('span', { className: 't' }, h('b', { textContent: e.name }), h('small', { textContent: hours(e, n) }))))
@@ -399,9 +417,9 @@ function drawHead() {
 function drawNotice() {
   const { h, icon } = ui;
   if (!token()) return h('div', { className: 'calnotice', role: 'status' },
-    h('span', { textContent: get('usado') ? 'La conexión con Google ha caducado (dura una hora). Vuelve a conectar para ver tus citas al día.' : 'Conecta tu Google Calendar para ver aquí tus citas. Solo para leer.' }),
+    h('span', { textContent: get('usado') ? (navigator.onLine ? 'La conexión con Google ha caducado (dura una hora). Vuelve a conectar para ver tus citas al día.' : 'No hay internet.') + savedText() : 'Conecta tu Google Calendar para ver aquí tus citas. Solo para leer.' }),
     h('button', { className: 'btn primary', onclick: connect }, icon('link'), get('usado') ? 'Volver a conectar' : 'Conectar Google Calendar'));
-  if (problem) return h('div', { className: 'calnotice', role: 'alert' }, h('span', { textContent: problem }), h('button', { className: 'btn', textContent: 'Actualizar', onclick: refresh }));
+  if (problem) return h('div', { className: 'calnotice', role: 'alert' }, h('span', { textContent: problem + savedText() }), h('button', { className: 'btn', textContent: 'Actualizar', onclick: refresh }));
   return null;
 }
 
@@ -509,6 +527,9 @@ export function init(pieces) {
   side = ui.h('aside', { id: 'calside' });
   main = ui.h('main', { id: 'calmain' });
   root.append(side, main);
+  recall();
+  addEventListener('online', () => { if (active || homeOn()) load(); });
+  addEventListener('offline', render);
   let had = !!token();
   setInterval(() => { // avisa cuando se acaba la hora
     if (had && !token()) render();
