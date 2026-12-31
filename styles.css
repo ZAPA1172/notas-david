@@ -296,15 +296,22 @@ body.cal #app{display:none}
   #calhome{border-right:0;max-height:46dvh}
   #calhome .mini{max-width:360px;margin:auto}
 }
-@media (max-width:760px),(max-width:1000px) and (max-height:560px){
-  #calhome{padding:0 14px calc(8px + env(safe-area-inset-bottom))}
-  #calhome.folded{padding-bottom:env(safe-area-inset-bottom);overflow:hidden}
-  #calhome.folded>:not(.calstrip),#calhome .homehead h2{display:none}
-  #calhome .homehead{justify-content:flex-end}
-  .calstrip{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;text-align:left;position:sticky;top:0;background:var(--bg);z-index:1}
-  .calstrip b{white-space:nowrap}.calstrip span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft)}
-  .calstrip svg:last-child{transform:rotate(-90deg)}.folded .calstrip svg:last-child{transform:rotate(90deg)}
+/* recogido en el iPad tumbado: baja debajo de la lista y la nota ocupa todo lo demás */
+@media (min-width:1001px){
+  #app.withcal.low{grid-template-columns:minmax(270px,340px) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+  .low #detail{grid-area:1/2/-1/3}
+  .low #calhome{grid-area:2/1;border-left:0;border-right:1px solid var(--line);border-top:1px solid var(--line)}
+  .low #adds{padding-bottom:10px}
+  #app:not(.low) #calhome.tab{padding-top:env(safe-area-inset-top);padding-right:calc(14px + env(safe-area-inset-right))}
 }
+/* pestañita para recogerlo y sacarlo */
+#calhome.tab{padding:0 14px calc(8px + env(safe-area-inset-bottom))}
+#calhome.tab.folded{padding-bottom:env(safe-area-inset-bottom);overflow:hidden}
+#calhome.folded>:not(.calstrip),#calhome.tab .homehead h2{display:none}
+#calhome.tab .homehead{justify-content:flex-end}
+.tab .calstrip{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;text-align:left;position:sticky;top:0;background:var(--bg);z-index:1}
+.calstrip b{white-space:nowrap}.calstrip span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--soft)}
+.calstrip svg:last-child{transform:rotate(-90deg)}.folded .calstrip svg:last-child{transform:rotate(90deg)}
 @media print{#calhome{display:none!important}}
 /* buscador: palabras encontradas */
 mark,.hit{background:#2ee6d6!important;color:#181c24!important}
