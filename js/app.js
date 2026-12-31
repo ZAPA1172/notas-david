@@ -1552,7 +1552,7 @@ async function printItem(id) {
 function clearPrint() {
   $('#print').replaceChildren();
   document.body.classList.remove('printing');
-  document.title = 'Notas David';
+  document.title = appName();
 }
 // Se imprime una versión limpia, siempre en claro y sin los botones de la app.
 async function printSections(name, sections) {
@@ -1641,6 +1641,20 @@ const restart = act(async () => {
   location.reload();
 });
 
+// Cada persona puede poner su nombre a la app. Se guarda solo en su aparato.
+const APP = 'Notas David';
+const appName = () => { try { return localStorage.getItem('nombre-app') || APP; } catch { return APP; } };
+const showName = () => { $('#home').textContent = $('#home').title = document.title = appName(); };
+const renameApp = () => form({
+  title: 'Nombre de la app', text: 'Por ejemplo «Notas Ana». Solo cambia en este aparato. Si lo dejas vacío, vuelve el nombre de siempre.',
+  fields: [{ name: 'n', label: 'Nombre', value: appName() }], ok: 'Guardar', submit: ({ n }) => {
+    const name = n.trim().replace(/\s+/g, ' ').slice(0, 30).trim();
+    try { if (name && name !== APP) localStorage.setItem('nombre-app', name); else localStorage.removeItem('nombre-app'); }
+    catch { throw new store.AppError('No se ha podido guardar el nombre en este aparato.'); }
+    showName();
+  },
+});
+
 const mainMenu = () => menu('Notas', [
   ['sync', 'Reiniciar la app', restart],
   !installed() && ['down', 'Instalar como app, con su icono', install],
@@ -1659,13 +1673,15 @@ const mainMenu = () => menu('Notas', [
   }))],
   ['cal', 'Calendario', () => go('#/cal')],
   [MODES[theme.get()][0], 'Modo día o noche', themeMenu],
+  ['edit', 'Cambiar el nombre de la app', renameApp],
   ['trash', 'Papelera', () => go('#/trash')],
 ]);
 
 // ---------- arranque ----------
-calendar.init({ h, icon, dialog, menu, toast, leave: () => goFolder(null), open: () => go('#/cal'),
+calendar.init({ appName, h, icon, dialog, menu, toast, leave: () => goFolder(null), open: () => go('#/cal'),
   pdf: act(async (name, days) => deliver([await pdfFile(name, [{ title: name, html: days.map((d) => `<h2>${textToHtml(d.day).slice(3, -4)}</h2>${textToHtml(d.lines.join('\n'))}`).join('') || '<p>Sin citas</p>' }])],
     ['Este dispositivo no ha abierto la impresión. Guarda o comparte este PDF e imprímelo desde ahí.'])) });
+showName();
 $('#more').append(icon('dots'));
 $('#claude').append(icon('chat'), h('span', { textContent: 'Claude' }));
 $('#addnote').append(icon('plus'), 'Nota');

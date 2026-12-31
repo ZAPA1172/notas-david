@@ -518,7 +518,7 @@ function print() {
   }, 1500);
 }
 addEventListener('beforeprint', () => { if (active) { printing = true; drawGrid(); document.title = `Calendario ${monthName(month)}`; } });
-addEventListener('afterprint', () => { if (printing) { printing = false; document.title = 'Notas David'; drawGrid(); } });
+addEventListener('afterprint', () => { if (printing) { printing = false; document.title = ui.appName(); drawGrid(); } });
 
 // ---------- entrada y salida ----------
 export function init(pieces) {
