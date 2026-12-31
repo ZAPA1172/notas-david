@@ -1625,7 +1625,24 @@ async function install() {
     h('div', { className: 'acts' }, h('button', { className: 'btn primary', textContent: 'Entendido', onclick: () => close() }))]);
 }
 
+// Como «recargar» en un navegador, que en la app del móvil no existe: guarda lo que se está
+// escribiendo, busca la versión nueva y vuelve a empezar. Si no se puede guardar, no reinicia.
+const restart = act(async () => {
+  await flush();
+  toast('Reiniciando…');
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const late = new Promise((r) => setTimeout(r, 8000));
+    await Promise.race([reg?.update(), late]);
+    const next = reg?.installing || reg?.waiting;
+    if (next) await Promise.race([late, new Promise((r) => { const look = () => /activated|redundant/.test(next.state) && r(); next.addEventListener('statechange', look); look(); })]);
+  } catch { /* sin internet: se reinicia con la que hay */ }
+  await flush();
+  location.reload();
+});
+
 const mainMenu = () => menu('Notas', [
+  ['sync', 'Reiniciar la app', restart],
   !installed() && ['down', 'Instalar como app, con su icono', install],
   !special && !(folder && store.isLocked(folder)) && ['up', 'Importar notas de otras apps', importMenu],
   canCapture() && !special && !(folder && store.isLocked(folder)) && ['shot', 'Captura de pantalla', async () => { const f = await screenshot(); if (f) await addFiles([f]); }],
@@ -1691,7 +1708,7 @@ async function start() {
   await route();
   calendar.mount();
   calendar.alsoAsk({ scope: sync.SCOPE, on: sync.isOn, done: sync.connected });
-  await sync.init({ h, icon, dialog, menu, toast, flush, hold: holdFor, applied: synced, token: () => calendar.token(sync.SCOPE), badToken: calendar.badToken, connect: () => calendar.connect('drive') });
+  await sync.init({ h, icon, dialog, menu, toast, flush, hold: holdFor, applied: synced, token: () => calendar.token(sync.SCOPE), badToken: calendar.badToken, connect: () => calendar.connect('drive'), restart });
   try { localStorage.removeItem('mensajes-leidos'); } catch { /* nada que quitar */ }
 }
 // Una sola ventana a la vez: dos editando lo mismo podrían pisarse.

@@ -464,8 +464,10 @@ async function panel() {
     h('h2', { textContent: 'Sincronizar con Google Drive' }), now, who, count, there,
     h('p', { textContent: 'La cuenta tiene que ser la misma en todos los aparatos. Los números cuentan también la papelera.' }),
     h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Dejar de sincronizar aquí', onclick: () => close('off') }),
+      h('button', { className: 'btn', textContent: 'Reiniciar la app', onclick: () => close('again') }),
       h('button', { className: 'btn primary', textContent: 'Cerrar', onclick: () => close() }))]);
   shown = null;
+  if (what === 'again') return ui.restart();
   if (what !== 'off') return;
   set('activa', null); clearTimeout(timer); draw();
   ui.toast('Desactivado aquí. Tus notas siguen en este aparato y en Drive.');
