@@ -38,7 +38,11 @@ function range(m) { // semanas enteras que cubren el mes
 }
 
 // ---------- Google ----------
-const token = () => { const t = get('permiso'); return t && t.hasta > Date.now() ? t.valor : null; };
+// Un solo permiso para todo: el calendario (solo leer) y, si está activada, la copia de las notas en Drive.
+let extra = { scope: '', on: () => false, done: () => {} };
+export const alsoAsk = (x) => { extra = x; };
+export const token = (scope = SCOPE) => { const t = get('permiso'); return t && t.hasta > Date.now() && String(t.alcance ?? SCOPE).split(' ').includes(scope) ? t.valor : null; };
+export const badToken = (t) => { if (get('permiso')?.valor === t) set('permiso', null); };
 let gsi = null;
 function loadGsi() {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
@@ -54,32 +58,36 @@ const origin = () => location.origin;
 
 // La ventana de Google solo se abre si responde a una pulsación. En la página del calendario la
 // librería se carga antes; en la inicial, solo al pulsar «conectar», para no tenerla junto a las notas.
-function connect() {
+export function connect(what) {
+  const drive = what === 'drive', need = drive ? extra.scope : SCOPE;
   const id = get('cliente');
   if (!id) return setup();
   if (!window.google?.accounts?.oauth2) {
     ui.toast('Abriendo Google…');
-    loadGsi().then(() => { if (window.google?.accounts?.oauth2) connect(); }, () => ui.toast('No se ha podido abrir Google. Comprueba tu conexión a internet.'));
+    loadGsi().then(() => { if (window.google?.accounts?.oauth2) connect(what); }, () => ui.toast('No se ha podido abrir Google. Comprueba tu conexión a internet.'));
     return;
   }
   const client = window.google.accounts.oauth2.initTokenClient({
     client_id: id,
-    scope: SCOPE,
+    scope: [(!drive || get('usado')) && SCOPE, extra.on() && extra.scope].filter(Boolean).join(' '),
     include_granted_scopes: false,
     callback: (r) => {
       if (get('cliente') !== id) return;
       if (r.error) return ui.toast(r.error === 'access_denied' ? 'No has dado permiso, así que no se ha conectado.' : 'Google no ha dejado conectar. Revisa el ID de cliente.');
-      if (!String(r.scope || '').split(' ').includes(SCOPE)) return ui.toast('Falta el permiso para ver el calendario. Vuelve a conectar y marca esa casilla.');
-      set('permiso', { valor: r.access_token, hasta: Date.now() + (Number(r.expires_in) - 60) * 1000 });
-      set('usado', true);
+      const given = String(r.scope || '').split(' ');
+      if (!given.includes(need)) ui.toast(drive ? 'Falta el permiso para guardar en Drive. Vuelve a conectar y marca esa casilla.' : 'Falta el permiso para ver el calendario. Vuelve a conectar y marca esa casilla.');
+      if (!given.includes(SCOPE) && !given.includes(extra.scope)) return;
+      set('permiso', { valor: r.access_token, hasta: Date.now() + (Number(r.expires_in) - 60) * 1000, alcance: given.join(' ') });
+      set('conectado', true);
       problem = '';
-      refresh();
+      if (given.includes(SCOPE)) { set('usado', true); refresh(); }
+      if (extra.on() && given.includes(extra.scope)) extra.done();
     },
     error_callback: (e) => ui.toast(e.type === 'popup_failed_to_open'
       ? 'El navegador no ha abierto la ventana de Google. Pulsa conectar otra vez; si sigue igual, permite las ventanas emergentes.'
       : 'Se ha cerrado la ventana de Google sin terminar de conectar.'),
   });
-  client.requestAccessToken({ prompt: get('usado') ? '' : 'select_account' });
+  client.requestAccessToken({ prompt: get('usado') || get('conectado') ? '' : 'select_account' });
 }
 
 class ApiError extends Error { constructor(status, reason) { super(reason); this.status = status; this.reason = reason; } }
@@ -91,7 +99,7 @@ async function call(path, params) {
   const r = await fetch(url, { headers: { Authorization: `Bearer ${t}` }, cache: 'no-store', referrerPolicy: 'no-referrer' });
   if (r.ok) return r.json();
   const e = await r.json().catch(() => ({}));
-  if (r.status === 401 && token() === t) set('permiso', null);
+  if (r.status === 401) badToken(t);
   throw new ApiError(r.status, e.error?.errors?.[0]?.reason || '');
 }
 async function all(path, params) {
@@ -182,7 +190,7 @@ const refresh = () => load(true);
 function forget() { // borra de este aparato todo lo que vino de Google
   run++;
   calendars = null; cache = new Map(); failed = new Set(); problem = '';
-  set('permiso', null); set('ver', null); set('usado', null);
+  set('permiso', null); set('ver', null); set('usado', null); set('conectado', null);
 }
 
 // ---------- ventanas ----------
@@ -204,8 +212,8 @@ function setup() {
       close(true);
       render();
     } },
-    h('h2', { textContent: 'Conectar Google Calendar' }),
-    h('p', { textContent: 'Pega el ID de cliente que te da Google. Se guarda solo en este aparato. La app podrá ver tus citas, no cambiarlas.' }),
+    h('h2', { textContent: 'Conectar con Google' }),
+    h('p', { textContent: 'Pega el ID de cliente que te da Google. Se guarda solo en este aparato. Es el mismo para el calendario, que la app solo puede leer, y para las notas.' }),
     h('label', {}, 'ID de cliente', input), err,
     h('p', { textContent: 'En Google, en «Orígenes autorizados de JavaScript», tiene que estar esta dirección:' }),
     h('div', { className: 'calorigin' }, h('code', { textContent: origin() }), copy),
@@ -218,9 +226,10 @@ const options = () => ui.menu('Calendario', [
   ['print', 'Imprimir el mes', print],
   ['edit', get('cliente') ? 'Cambiar el ID de cliente' : 'Poner el ID de cliente', setup],
   (get('usado') || token()) && ['lock', 'Desconectar Google Calendar', () => {
-    const t = token();
+    const t = token(), keep = extra.on() && get('permiso'); // las notas siguen conectadas
     forget();
-    if (t && window.google?.accounts?.oauth2) window.google.accounts.oauth2.revoke(t, () => {});
+    if (keep) set('permiso', { ...keep, alcance: extra.scope });
+    else if (t && window.google?.accounts?.oauth2) window.google.accounts.oauth2.revoke(t, () => {});
     render();
     ui.toast('Desconectado. Tus citas ya no están en la app.');
   }, true],

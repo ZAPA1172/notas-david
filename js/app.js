@@ -6,6 +6,7 @@ import { clean, esc, isInk, toText, textToHtml, toDocument, TEXT_COLORS, MARK_CO
 import { zip, safeName } from './zip.js';
 import { makePdf } from './pdf.js';
 import { anchor, isMaps, kindOf, labelOf, linkify, pasteLinks, routeUrl, toUrl } from './links.js';
+import * as sync from './sync.js';
 import { canCapture, canTranslate, capture, cut, detect, LANGS, translate } from './utils.js';
 import { convert, docxToHtml, expand, NOTE_FILE } from './import.js';
 
@@ -53,6 +54,7 @@ const ICONS = {
   lang: '<path d="M3 6h10M8 3v3M11 6c-1 4-4 7-7 8.500M5.500 9c1 2.500 3.500 4.500 6 5.500M12 21l4.500-11L21 21M13.500 17.500h6"/>',
   shot: '<path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4"/><circle cx="12" cy="12" r="3.200"/>',
   send: '<path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/>',
+  sync: '<path d="M4 11a8 8 0 0 1 14-4.500L20 9M20 4v5h-5M20 13a8 8 0 0 1-14 4.500L4 15M4 20v-5h5"/>',
   undo: '<path d="M8 5L4 9l4 4M4 9h10a6 6 0 0 1 0 12h-3"/>',
 };
 function icon(name) {
@@ -1037,6 +1039,26 @@ async function flush() {
   if (editor === ed && !ed.dirty && $('#saved')) $('#saved').textContent = 'Guardado';
   if (!query) renderList();
 }
+// ----- sincronización -----
+const touches = (id, ids) => store.ancestors(id).some((r) => ids.has(r.id));
+// Lo que se está escribiendo o arrastrando manda: si no se puede cambiar ahora, se deja para luego.
+function holdFor(ids) {
+  if (dragging) return false;
+  if (caption?.dirty && touches(caption.id, ids)) return false;
+  if (!editor || !touches(editor.id, ids)) return true;
+  if (editor.dirty) return false;
+  editor.body.contentEditable = 'false'; editor.titleEl.readOnly = true; // un instante, hasta pintar lo nuevo
+  return true;
+}
+async function synced(ids) {
+  const here = current ?? folder;
+  if (!here || !(ids.has(here) || touches(here, ids))) return renderList();
+  const top = $('#detail .scroll')?.scrollTop;
+  if (editor && !editor.dirty) { clearTimeout(editor.timer); editor = null; }
+  if (caption && !caption.dirty) caption = null;
+  await route();
+  if (top && $('#detail .scroll')) $('#detail .scroll').scrollTop = top;
+}
 async function leaveEditor() {
   await saveCaption();
   caption = null;
@@ -1668,6 +1690,8 @@ async function start() {
   navigator.storage?.persist?.();
   await route();
   calendar.mount();
+  calendar.alsoAsk({ scope: sync.SCOPE, on: sync.isOn, done: sync.connected });
+  await sync.init({ h, icon, dialog, menu, toast, flush, hold: holdFor, applied: synced, token: () => calendar.token(sync.SCOPE), badToken: calendar.badToken, connect: () => calendar.connect('drive') });
   try { localStorage.removeItem('mensajes-leidos'); } catch { /* nada que quitar */ }
 }
 // Una sola ventana a la vez: dos editando lo mismo podrían pisarse.

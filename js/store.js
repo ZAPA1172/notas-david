@@ -12,6 +12,8 @@ const td = new TextDecoder();
 
 export const items = new Map();
 const plain = new Map(); // id -> {name, snippet, mime} ya desencriptado
+let onPurge = () => {}, onChange = () => {}; // avisos para la sincronización
+export const watch = ({ purge, change }) => { onPurge = purge; onChange = change; };
 const keys = new Map();  // id de bóveda -> clave, solo en memoria
 let db;
 let chain = Promise.resolve();
@@ -42,10 +44,22 @@ export async function open(name = 'notas-app') {
   db = await promisify(req);
   items.clear(); plain.clear(); keys.clear();
   for (const r of await promisify(db.transaction('items').objectStore('items').getAll())) items.set(r.id, r);
+  await nameKeys();
+}
+// Cada clave tiene un nombre (kid), que también lleva lo encriptado con ella.
+async function nameKeys() {
+  const put = new Map();
+  for (const r of items.values()) if (r.lock && !r.lock.kid) put.set(r.id, { ...r, lock: { ...r.lock, kid: newId() } });
+  for (const r of items.values()) {
+    if (!r.enc || r.kid) continue;
+    const v = vaultOf(r.id), lock = (put.get(v) ?? items.get(v))?.lock;
+    if (lock) put.set(r.id, { ...(put.get(r.id) ?? r), kid: lock.kid });
+  }
+  if (put.size) await commit({ put: [...put.values()], quiet: true });
 }
 
 // Escribe todo o nada, y solo después actualiza la memoria.
-function commit({ put = [], contents = [], del = [] }) {
+function commit({ put = [], contents = [], del = [], quiet = false }) {
   return new Promise((ok, ko) => {
     const tx = db.transaction(['items', 'contents'], 'readwrite', { durability: 'strict' });
     const si = tx.objectStore('items'), sc = tx.objectStore('contents');
@@ -55,6 +69,7 @@ function commit({ put = [], contents = [], del = [] }) {
     tx.oncomplete = () => {
       put.forEach((r) => items.set(r.id, r));
       del.forEach((id) => { items.delete(id); plain.delete(id); keys.delete(id); });
+      if (!quiet) onChange();
       ok();
     };
     tx.onerror = tx.onabort = () => ko(tx.error?.name === 'QuotaExceededError'
@@ -100,7 +115,7 @@ export function view(id) {
   return {
     id, parentId: r.parentId, type: r.type, size: r.size, created: r.created, updated: r.updated,
     deletedAt: r.deletedAt, vault, locked, isVault: !!r.lock, pos: r.pos ?? null,
-    name: (vault && vault !== id ? p?.name : r.name) || '',
+    name: (vault && vault !== id ? p?.name : r.name) || (!vault && r.enc ? 'Protegido' : ''),
     snippet: p?.snippet || '',
     mime: (vault && vault !== id ? p?.mime : r.mime) || '',
   };
@@ -142,8 +157,8 @@ function keyFor(vault) {
 
 const metaOf = (id) => { const v = view(id); return { name: v.name, snippet: v.snippet, mime: v.mime }; };
 
-async function sealItem(base, meta, vault, key) {
-  const r = { ...base, enc: null };
+async function sealItem(base, meta, vault, key, kid = items.get(vault)?.lock?.kid) {
+  const r = { ...base, enc: null, kid: vault ? kid ?? null : null };
   if (!vault) return { ...r, ...meta };
   if (vault === base.id) { // el nombre de lo protegido queda a la vista para poder encontrarlo
     return { ...r, name: meta.name, mime: meta.mime, snippet: '',
@@ -162,6 +177,7 @@ async function openContent(id) {
   const c = await getContent(id);
   if (!c) return r.type === 'note' ? '' : new ArrayBuffer(0);
   if (!c.box) return c.body;
+  if (!vaultOf(id) || r.kid !== items.get(vaultOf(id)).lock.kid) throw new AppError('Todavía falta la carpeta protegida de esta nota. Sincroniza otra vez.');
   const buf = await dec(keyFor(vaultOf(id)), c.box, r.cid + ':contenido');
   return r.type === 'note' ? td.decode(buf) : buf;
 }
@@ -196,13 +212,13 @@ export const updateFile = queued((id, bytes, change = {}) => saveMeta(id, change
 export const rename = queued((id, name) => saveMeta(id, { name }));
 
 // Reescribe un elemento y todo lo que contiene con otra clave (o sin ninguna).
-async function rekey(id, vault, key, patch) {
+async function rekey(id, vault, key, patch, kid) {
   const put = [], contents = [], metas = new Map();
   for (const i of [id, ...descendants(id)]) {
     const base = i === id ? { ...rec(i), ...patch } : rec(i);
     const meta = metaOf(i);
     metas.set(i, meta);
-    put.push(await sealItem(base, meta, vault, key));
+    put.push(await sealItem(base, meta, vault, key, kid));
     if (base.type !== 'folder') contents.push(await sealContent(base, await openContent(i), key));
   }
   await commit({ put, contents });
@@ -234,10 +250,10 @@ export const toFolder = queued(async (id) => {
   const line = (meta.name || meta.snippet).trim().split('\n')[0];
   const name = (line.length > 40 ? line.slice(0, 38).trimEnd() + '…' : line) || 'Carpeta';
   const base = { id: newId(), cid: newId(), parentId: r.parentId, type: 'folder', size: 0, created: now, updated: now, deletedAt: 0, lock: r.lock, pos: r.pos ?? null };
-  const inVault = r.lock ? base.id : vault, fmeta = { name, snippet: '', mime: '' };
+  const inVault = r.lock ? base.id : vault, fmeta = { name, snippet: '', mime: '' }, kid = r.lock?.kid ?? items.get(vault)?.lock.kid;
   await commit({ put: [
-    await sealItem(base, fmeta, inVault, key),
-    await sealItem({ ...r, parentId: base.id, lock: null, pos: null }, meta, inVault, key),
+    await sealItem(base, fmeta, inVault, key, kid),
+    await sealItem({ ...r, parentId: base.id, lock: null, pos: null }, meta, inVault, key, kid),
   ] });
   if (r.lock) { keys.set(base.id, key); keys.delete(id); }
   if (inVault) { plain.set(base.id, fmeta); plain.set(id, meta); }
@@ -249,7 +265,8 @@ export const protect = queued(async (id, password) => {
   if (hasInnerVault(id)) throw new AppError('Dentro hay algo que ya tiene contraseña (mira también en la papelera). Quítasela primero.');
   const raw = crypto.getRandomValues(new Uint8Array(32));
   const key = await importKey(raw);
-  await rekey(id, id, key, { lock: await wrap(raw, password) });
+  const kid = newId();
+  await rekey(id, id, key, { lock: { ...await wrap(raw, password), kid } }, kid);
   keys.set(id, key);
 });
 
@@ -261,7 +278,7 @@ export const unprotect = queued(async (id) => {
 
 export const changePassword = queued(async (id, oldPassword, newPassword) => {
   const raw = await unwrap(rec(id).lock, oldPassword);
-  await commit({ put: [{ ...rec(id), lock: await wrap(raw, newPassword) }] });
+  await commit({ put: [{ ...rec(id), lock: { ...await wrap(raw, newPassword), kid: rec(id).lock.kid } }] });
 });
 
 export const unlock = queued(async (id, password) => {
@@ -270,12 +287,30 @@ export const unlock = queued(async (id, password) => {
   const found = new Map();
   for (const i of [id, ...descendants(id)]) {
     const it = items.get(i);
+    // al sincronizar puede haber algo a medias: sin encriptar aún, o con otra clave
+    if (!it.enc) { found.set(i, { name: it.name, snippet: it.snippet, mime: it.mime }); continue; }
+    if (it.kid !== r.lock.kid) continue;
     const p = JSON.parse(td.decode(await dec(key, it.enc, it.cid + ':ficha')));
     found.set(i, i === id ? { name: r.name, mime: r.mime, ...p } : p);
   }
   for (const [i, p] of found) plain.set(i, p);
   keys.set(id, key);
+  await sealLoose(id);
 });
+
+// Encripta lo que ha llegado sin encriptar a una carpeta protegida que está abierta.
+async function sealLoose(vault, quiet = false) {
+  const key = keys.get(vault), put = [], contents = [];
+  for (const i of [vault, ...descendants(vault)]) {
+    const r = items.get(i);
+    if (r.enc) continue;
+    if (!plain.has(i)) plain.set(i, { name: r.name, snippet: r.snippet, mime: r.mime });
+    put.push(await sealItem(r, plain.get(i), vault, key));
+    if (r.type !== 'folder') contents.push(await sealContent(r, await openContent(i), key));
+  }
+  if (put.length) await commit({ put, contents, quiet });
+  return put.map((r) => r.id);
+}
 
 export const lock = queued(async (id) => {
   keys.delete(id);
@@ -289,7 +324,94 @@ export const reorder = queued((ids) =>
 export const trash = queued((id) => commit({ put: [{ ...rec(id), deletedAt: Date.now() }] }));
 export const restore = queued((id) =>
   commit({ put: ancestors(id).filter((r) => r.deletedAt).map((r) => ({ ...r, deletedAt: 0 })) }));
-export const purge = queued((id) => commit({ del: [id, ...descendants(id)] }));
+export const purge = queued(async (id) => {
+  const del = [id, ...descendants(id)];
+  await commit({ del });
+  onPurge(del);
+});
+
+// ---------- sincronización (js/sync.js) ----------
+export const allLocks = () => new Map([...items.values()].filter((r) => r.lock).map((r) => [r.lock.kid, r.lock]));
+// La ficha y el contenido tal como están guardados, a la vez. Con lo encriptado va su clave envuelta.
+export const exportItem = queued(async (id) => {
+  const r = items.get(id);
+  if (!r) return null;
+  const lock = r.enc ? items.get(vaultOf(id))?.lock : null;
+  return { rec: r, content: r.type === 'folder' ? null : await getContent(id) ?? null, lock: lock?.kid === r.kid ? lock : null };
+});
+// Lo que llega de fuera se revisa como una copia de seguridad.
+export function checked(it, id) {
+  if (!it || !['folder', 'note', 'file'].includes(it.type) || !it.cid) return null;
+  const now = Date.now();
+  return { ...it, id, cid: String(it.cid), parentId: it.parentId ? String(it.parentId) : null, name: String(it.name || ''), snippet: String(it.snippet || ''), mime: String(it.mime || ''),
+    size: Number(it.size) || 0, created: Number(it.created) || now, updated: Number(it.updated) || now, deletedAt: Number(it.deletedAt) || 0,
+    lock: it.lock || null, enc: it.enc || null, kid: it.kid || null, pos: Number.isFinite(it.pos) ? it.pos : null };
+}
+async function refreshOpen(changed) {
+  changed.forEach((id) => plain.delete(id));
+  for (const [v, key] of [...keys]) {
+    const top = items.get(v), all = [v, ...descendants(v)];
+    let good = !!top?.lock && vaultOf(v) === v;
+    for (const i of good ? all : []) {
+      const r = items.get(i);
+      if (plain.has(i)) continue;
+      if (!r.enc) { plain.set(i, { name: r.name, snippet: r.snippet, mime: r.mime }); continue; }
+      if (r.kid !== top.lock.kid) continue;
+      try {
+        const p = JSON.parse(td.decode(await dec(key, r.enc, r.cid + ':ficha')));
+        plain.set(i, i === v ? { name: r.name, mime: r.mime, ...p } : p);
+      } catch { good = false; break; } // ahora tiene otra clave: se cierra
+    }
+    if (!good) { keys.delete(v); all.forEach((i) => plain.delete(i)); }
+  }
+}
+// Pone lo que viene de Drive, todo o nada. No lo hace si algo ha cambiado aquí entretanto.
+export const applySync = queued(async ({ put, contents, del, expect, gate }) => {
+  for (const [id, r] of expect) if (items.get(id) !== r) return false;
+  if (!gate()) return false;
+  await commit({ put, contents, del: del.filter((id) => items.has(id)), quiet: true });
+  await refreshOpen([...put.map((r) => r.id), ...del]);
+  return true;
+});
+// Arregla lo que queda descolocado cuando dos aparatos cambian carpetas a la vez.
+// Devuelve lo que ha cambiado, o null si no es buen momento.
+export const settle = queued(async (locks, gate) => {
+  const touched = new Set();
+  const fix = async (r, patch) => {
+    if (!gate(new Set([r.id]))) return false;
+    await commit({ put: [{ ...r, ...patch }], quiet: true });
+    touched.add(r.id);
+    return true;
+  };
+  for (const r of [...items.values()]) {
+    if (!r.parentId) continue;
+    const up = items.get(r.parentId);
+    let loop = false;
+    if (up) { // ¿una carpeta dentro de sí misma? se suelta siempre la misma en todos los aparatos
+      const seen = [r.id];
+      for (let p = up; p && !loop; p = items.get(p.parentId)) { if (p.id === r.id) loop = seen.every((x) => x >= r.id); else if (seen.includes(p.id)) break; seen.push(p.id); }
+    }
+    if ((up?.type !== 'folder' || loop) && !await fix(r, { parentId: null, pos: null })) return null;
+  }
+  for (const r of [...items.values()]) {
+    if (r.lock && vaultOf(r.id) !== r.id && !await fix(r, { parentId: null, pos: null })) return null;
+  }
+  // encriptado con una clave que no es la de su carpeta: pasa a tener su propia contraseña, la de antes
+  for (const r of [...items.values()].filter((x) => x.enc && !x.lock).sort((a, b) => ancestors(a.id).length - ancestors(b.id).length)) {
+    const v = vaultOf(r.id), lock = locks.get(r.kid);
+    if (v ? items.get(v).lock.kid === r.kid : false) continue;
+    if (!lock) { console.error('sin clave', r.id, r.kid); continue; }
+    if (!await fix(r, { lock, parentId: v ? null : r.parentId, name: r.type === 'folder' ? 'Carpeta protegida' : 'Nota protegida (otra versión)' })) return null;
+  }
+  if (touched.size) await refreshOpen([...touched]);
+  for (const v of [...keys.keys()]) {
+    const loose = [v, ...descendants(v)].filter((i) => !items.get(i).enc);
+    if (!loose.length) continue;
+    if (!gate(new Set(loose))) return null;
+    (await sealLoose(v, true)).forEach((i) => touched.add(i));
+  }
+  return touched;
+});
 
 // ---------- copia de seguridad ----------
 // Una línea JSON por elemento. Lo encriptado sale encriptado, sin pedir contraseña.
@@ -299,13 +421,13 @@ const b64 = (buf) => {
   for (let i = 0; i < u.length; i += 32768) s += String.fromCharCode(...u.subarray(i, i + 32768));
   return btoa(s);
 };
-const pack = (v) => {
+export const pack = (v) => {
   if (v instanceof ArrayBuffer) return { $b: b64(v) };
   if (ArrayBuffer.isView(v)) return { $u: b64(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength)) };
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, pack(x)]));
   return v;
 };
-const unpack = (v) => {
+export const unpack = (v) => {
   if (!v || typeof v !== 'object') return v;
   const s = v.$b ?? v.$u;
   if (typeof s === 'string') {
@@ -363,10 +485,11 @@ export const importBackup = queued(async (blob, folderName) => {
       id, cid: String(it.cid), parentId: ids.get(it.parentId) ?? root.id, type: it.type,
       name: String(it.name || ''), snippet: String(it.snippet || ''), mime: String(it.mime || ''),
       size: Number(it.size) || 0, created: Number(it.created) || now, updated: Number(it.updated) || now,
-      deletedAt: Number(it.deletedAt) || 0, lock: it.lock || null, enc: it.enc || null, pos: Number.isFinite(it.pos) ? it.pos : null,
+      deletedAt: Number(it.deletedAt) || 0, lock: it.lock || null, enc: it.enc || null, kid: it.kid || null, pos: Number.isFinite(it.pos) ? it.pos : null,
     });
     if (content) contents.push(content.box ? { id, box: content.box } : { id, body: content.body });
   }
   await commit({ put, contents });
+  await nameKeys(); // las copias antiguas no traen el nombre de la clave
   return { id: root.id, count: rows.length };
 });
