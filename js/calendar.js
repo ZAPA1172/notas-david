@@ -328,10 +328,15 @@ const drawMini = () => miniMonth(mini, picked, {
 });
 
 // ---------- página inicial ----------
-// Fijo a la vista: mes pequeño y los días con sus citas. En el móvil se pliega en una tira con la próxima.
+// Fijo a la vista: mes pequeño y los días con sus citas. En el móvil y el iPad se recoge en una
+// tira con la próxima cita: en el móvil, solo al abrir una nota; en el iPad, cuando la persona quiere.
 let home = null, homeMonth = firstOf(new Date()), homeDay = null;
 const DAYS = 14;
 let folded = false;
+const phone = matchMedia('(max-width:760px),(max-width:1000px) and (max-height:560px)');
+const pad = matchMedia('(min-width:761px) and (max-width:1000px) and (min-height:561px),(min-width:1001px) and (any-pointer:coarse)');
+const isFolded = () => phone.matches ? folded : pad.matches && get('recogido') === true;
+const toggle = () => { if (phone.matches) folded = !folded; else set('recogido', isFolded() ? null : true); drawHome(); };
 const homeOn = () => !active && !!home;
 const thisMonth = () => keyOf(homeMonth) === keyOf(new Date());
 // desde hoy hacen falta dos semanas, que pueden caer en el mes siguiente
@@ -348,10 +353,12 @@ function drawHome() {
   const label = home.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null, keep = home.scrollTop;
   const focusBack = () => label && !document.querySelector('dialog[open]') && [...home.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label)?.focus({ preventScroll: true });
   const nowNo = Date.now(), next = eventsIn([firstOf(new Date()), addMonths(firstOf(new Date()), 1)]).sort((a, b) => Math.max(a.from, today) - Math.max(b.from, today) || byTime(a, b)).find((e) => !e.no && e.to >= today && !(e.end && e.end < nowNo));
-  const strip = h('button', { className: 'calstrip', 'aria-label': 'Calendario, abrir o cerrar', 'aria-expanded': String(!folded), onclick: () => { folded = !folded; drawHome(); } }, icon('cal'),
+  const strip = h('button', { className: 'calstrip', 'aria-label': 'Calendario, abrir o cerrar', 'aria-expanded': String(!isFolded()), onclick: toggle }, icon('cal'),
     h('b', { textContent: new Date().toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' }) }),
     h('span', { textContent: next ? `${next.from > today ? dateOf(next.from).toLocaleDateString('es', { weekday: 'short', day: 'numeric' }) + ': ' : ''}${next.name}` : token() || calendars ? (loading ? '' : 'Sin citas próximas') : 'Calendario' }), icon('back'));
-  home.classList.toggle('folded', folded);
+  home.classList.toggle('tab', phone.matches || pad.matches);
+  home.classList.toggle('folded', isFolded());
+  home.parentElement?.classList.toggle('low', pad.matches && isFolded());
   home.replaceChildren(...[strip,
     h('div', { className: 'homehead' }, h('h2', { textContent: 'Calendario' }),
       (homeDay !== null || !thisMonth()) && h('button', { className: 'btn small', textContent: 'Hoy', onclick: () => { homeDay = null; homeMonth = firstOf(new Date()); load(); } }),
@@ -379,7 +386,7 @@ export function mount() {
   drawHome();
   if (homeOn()) load();
 }
-// En el móvil, abierto en el inicio y plegado dentro de una nota o carpeta. En pantallas grandes no se pliega.
+// En el móvil, abierto en el inicio y plegado dentro de una nota o carpeta.
 export function fold(on) {
   on ||= innerHeight < 600;
   if (folded === on) return;
@@ -537,6 +544,7 @@ export function init(pieces) {
   }, 20000);
   const wake = () => { if ((active || homeOn()) && !document.hidden && !document.querySelector('dialog[open]')) load(); };
   document.addEventListener('visibilitychange', wake);
+  for (const q of [phone, pad]) q.addEventListener('change', () => { if (home) drawHome(); });
   matchMedia('(max-height:600px) and (orientation:landscape)').addEventListener('change', (e) => { if (e.matches) fold(true); });
 }
 export function show() {
