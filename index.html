@@ -2,7 +2,7 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://accounts.google.com/gsi/ https://www.googleapis.com/calendar/v3/; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; frame-src blob: https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; connect-src 'self' https://accounts.google.com/gsi/ https://www.googleapis.com/calendar/v3/ https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; frame-src blob: https://accounts.google.com/gsi/; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <title>Notas David</title>
 <meta name="robots" content="noindex">
@@ -26,6 +26,7 @@
     <div class="search"><input id="q" type="search" placeholder="Buscar en las notas" aria-label="Buscar en las notas" autocomplete="off"></div>
     <nav id="crumbs" aria-label="Carpeta actual"></nav>
     <div id="list"></div>
+    <button id="sync"></button>
     <footer id="adds">
       <button id="addnote" class="btn primary"></button>
       <button id="addfolder" class="btn"></button>

@@ -328,3 +328,11 @@ dialog.widebox{width:min(64rem,calc(100vw - 24px))}
 .cropbox{position:relative;width:fit-content;max-width:100%;margin:0 auto 12px;touch-action:none;cursor:crosshair;overflow:hidden;border:1px solid var(--line)}
 .cropbox canvas{display:block;max-width:100%;max-height:58vh}
 .cropframe{position:absolute;border:2px solid #ffd400;box-shadow:0 0 0 9999px rgba(10,13,18,.5);pointer-events:none}
+/* sincronización con Drive */
+#sync{display:flex;align-items:center;gap:8px;min-height:44px;padding:4px 16px;border-top:1px solid var(--line);color:var(--soft);font-size:.875rem;text-align:left}
+#sync svg{flex:none;width:18px;height:18px}
+#sync span{min-width:0;overflow-wrap:anywhere}
+#sync:hover{background:var(--hover)}
+#sync.s-need{background:var(--mark);color:#181c24;font-weight:600}
+#sync.s-error{color:var(--danger)}
+#sync+#adds{border-top:0;padding-top:4px}
