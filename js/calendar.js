@@ -301,11 +301,11 @@ const drawMini = () => miniMonth(mini, picked, {
 });
 
 // ---------- página inicial ----------
-// A la derecha, cuando no hay nada abierto: mes pequeño y los días con sus citas.
+// Fijo a la vista: mes pequeño y los días con sus citas. En el móvil se pliega en una tira con la próxima.
 let home = null, homeMonth = firstOf(new Date()), homeDay = null;
 const DAYS = 14;
-const narrow = matchMedia('(max-width:760px)'); // en el móvil no hay lado derecho
-const homeOn = () => !active && !!home?.isConnected && !narrow.matches;
+let folded = false;
+const homeOn = () => !active && !!home;
 const thisMonth = () => keyOf(homeMonth) === keyOf(new Date());
 // desde hoy hacen falta dos semanas, que pueden caer en el mes siguiente
 const homeMonths = () => thisMonth() ? [homeMonth, addMonths(homeMonth, 1)] : [homeMonth];
@@ -320,7 +320,12 @@ function drawHome() {
   const name = (n) => (n === today ? 'Hoy, ' : n === today + 1 ? 'Mañana, ' : '') + dateOf(n).toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' });
   const label = home.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null, keep = home.scrollTop;
   const focusBack = () => label && !document.querySelector('dialog[open]') && [...home.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === label)?.focus({ preventScroll: true });
-  home.replaceChildren(...[
+  const nowNo = Date.now(), next = eventsIn([firstOf(new Date()), addMonths(firstOf(new Date()), 1)]).sort((a, b) => Math.max(a.from, today) - Math.max(b.from, today) || byTime(a, b)).find((e) => !e.no && e.to >= today && !(e.end && e.end < nowNo));
+  const strip = h('button', { className: 'calstrip', 'aria-label': 'Calendario, abrir o cerrar', 'aria-expanded': String(!folded), onclick: () => { folded = !folded; drawHome(); } }, icon('cal'),
+    h('b', { textContent: new Date().toLocaleDateString('es', { weekday: 'short', day: 'numeric', month: 'short' }) }),
+    h('span', { textContent: next ? `${next.from > today ? dateOf(next.from).toLocaleDateString('es', { weekday: 'short', day: 'numeric' }) + ': ' : ''}${next.name}` : token() ? (loading ? '' : 'Sin citas próximas') : 'Calendario' }), icon('back'));
+  home.classList.toggle('folded', folded);
+  home.replaceChildren(...[strip,
     h('div', { className: 'homehead' }, h('h2', { textContent: 'Calendario' }),
       (homeDay !== null || !thisMonth()) && h('button', { className: 'btn small', textContent: 'Hoy', onclick: () => { homeDay = null; homeMonth = firstOf(new Date()); load(); } }),
       h('button', { className: 'btn small', textContent: 'Ver grande', onclick: () => { month = mini = homeMonth; picked = homeDay; ui.open(); } })),
@@ -340,12 +345,19 @@ function drawHome() {
   home.scrollTop = keep;
   focusBack();
 }
-export function homePanel() {
-  if (active) return null;
+export function mount() {
   home = ui.h('aside', { id: 'calhome', 'aria-label': 'Calendario' });
+  document.querySelector('#app').append(home);
+  document.querySelector('#app').classList.add('withcal');
   drawHome();
-  queueMicrotask(() => { if (homeOn()) load(); });
-  return home;
+  if (homeOn()) load();
+}
+// En el móvil, abierto en el inicio y plegado dentro de una nota o carpeta. En pantallas grandes no se pliega.
+export function fold(on) {
+  on ||= innerHeight < 600;
+  if (folded === on) return;
+  folded = on;
+  if (home) drawHome();
 }
 
 function drawSide() {
@@ -495,7 +507,7 @@ export function init(pieces) {
   }, 20000);
   const wake = () => { if ((active || homeOn()) && !document.hidden && !document.querySelector('dialog[open]')) load(); };
   document.addEventListener('visibilitychange', wake);
-  narrow.addEventListener('change', wake);
+  matchMedia('(max-height:600px) and (orientation:landscape)').addEventListener('change', (e) => { if (e.matches) fold(true); });
 }
 export function show() {
   active = true;
@@ -505,7 +517,9 @@ export function show() {
   load();
 }
 export function hide() {
+  const was = active;
   active = false; sideOpen = false;
   root.hidden = true;
   document.body.classList.remove('cal');
+  if (was && home) load();
 }

@@ -168,6 +168,7 @@ const menu = (title, options) => dialog((close) => [
 let folder = null;   // carpeta que se ve en la lista
 let current = null;  // elemento abierto a la derecha
 let special = '';    // 'trash'
+let inNotes = false; // apartado «Notas»: los títulos de todas, sueltas y en carpetas
 let query = '';
 let inside = false; // buscar también dentro de otras palabras
 const terms = () => parse(query, inside);
@@ -176,6 +177,7 @@ const urls = [];
 
 const go = (hash) => { if (location.hash === hash) return route(); location.hash = hash; };
 const goFolder = (id) => go(id ? `#/f/${id}` : '#/');
+const goList = () => inNotes ? go('#/n') : goFolder(folder);
 const goItem = (id) => go(`#/i/${id}`);
 const title = (v) => v.name || v.snippet.split('\n')[0].slice(0, 80) || (v.locked ? 'Protegido' : v.type === 'note' ? 'Nota sin título' : 'Sin nombre');
 // Para menús y ventanas: hay notas importadas cuyo título es casi todo el texto.
@@ -185,13 +187,20 @@ const route = act(async () => {
   await leaveEditor();
   clearPrint();
   const [, kind, id] = location.hash.split('/');
-  current = null; special = '';
+  const wasNotes = inNotes;
+  current = null; special = ''; inNotes = false;
+  calendar.fold(!!kind);
   if (kind === 'cal') { folder = null; calendar.show(); renderList(); return renderDetail(); }
   calendar.hide();
   if (kind === 'trash') { special = 'trash'; folder = null; }
+  else if (kind === 'n') { inNotes = true; folder = null; }
   else if (kind && (!store.items.has(id) || store.inTrash(id))) { folder = null; history.replaceState(null, '', '#/'); }
   else if (kind === 'f') folder = id;
-  else if (kind === 'i') { current = id; folder = store.items.get(id).parentId; }
+  else if (kind === 'i') {
+    current = id; folder = store.items.get(id).parentId;
+    inNotes = listed(store.items.get(id)) && (wasNotes || !folder);
+    if (inNotes) folder = null;
+  }
   else folder = null;
   renderList();
   await renderDetail();
@@ -210,6 +219,7 @@ function row(v, hit) { // hit: palabra buscada y texto donde se ha encontrado
   if (v.type === 'folder') sub = 'Carpeta · ' + (v.locked ? 'cerrada con contraseña' : plural(store.children(v.id).length).toLowerCase());
   else if (v.locked) sub = v.type === 'note' ? 'Nota · cerrada con contraseña' : 'Archivo · cerrado con contraseña';
   else sub = `${v.type === 'note' ? 'Nota' : 'Archivo'} · ${fmtDate(v.updated)} · ${v.type === 'file' ? [v.snippet.replace(/\s+/g, ' ').slice(0, 200), fmtSize(v.size)].filter(Boolean).join(' · ') : (v.name ? v.snippet : v.snippet.split('\n').slice(1).join(' ')).trim() || 'Sin más texto'}`;
+  if (inNotes && !hit && v.parentId) sub = sub.replace('Nota · ', `Nota · en ${short(store.view(v.parentId))} · `);
   let name = title(v);
   if (hit) {
     // hay títulos que son casi toda la nota: se enseña el trozo donde está la palabra
@@ -218,7 +228,7 @@ function row(v, hit) { // hit: palabra buscada y texto donde se ha encontrado
     sub = [v.type === 'folder' ? 'Carpeta' : v.type === 'note' ? 'Nota' : 'Archivo', up && `en ${short(store.view(up.id))}`, v.locked ? 'cerrado con contraseña' : excerpt(hit.text, hit.q) || hit.text.replace(/\s+/g, ' ').slice(0, 100)].filter(Boolean).join(' · ');
   }
   const el = h('div', { className: 'row' + (v.id === current ? ' on' : '') + (hit ? ' found' : '') },
-    order() === 'mano' && !special && !query && gripFor(v),
+    order() === 'mano' && !special && !query && !(inNotes && v.parentId) && gripFor(v),
     h('button', { className: 'go', onclick: () => special === 'trash' ? trashMenu(v) : v.type === 'folder' ? goFolder(v.id) : goItem(v.id) },
       icon(iconOf(v)), h('span', { className: 't' }, h('b', {}, hit ? marked(name, hit.q) : name), h('small', {}, hit ? marked(sub, hit.q) : sub)),
       v.isVault && h('span', { className: 'pad' + (v.locked ? '' : ' off'), title: v.locked ? 'Con contraseña, cerrada' : 'Con contraseña, abierta ahora' }, icon(v.locked ? 'lock' : 'open'))),
@@ -239,12 +249,23 @@ const byDefault = (a, b) => (b.type === 'folder') - (a.type === 'folder') ||
 // a mano: lo que aún no tiene sitio, arriba
 const sorted = (list) => list.sort((a, b) => orderMode !== 'mano' ? byDefault(a, b)
   : (a.pos !== null) - (b.pos !== null) || (a.pos === null ? byDefault(a, b) : a.pos - b.pos));
-const shownIds = () => [...$('#list').querySelectorAll('.row[data-id]')].map((r) => r.dataset.id);
+// En «Notas» solo se ordenan a mano las sueltas: las de una carpeta siguen el orden de su carpeta.
+const shownIds = () => [...$('#list').querySelectorAll('.row[data-id]')].map((r) => r.dataset.id).filter((id) => !inNotes || !store.items.get(id)?.parentId);
+// Lo protegido no sale en «Notas»: se queda en su carpeta.
+const listed = (r) => r.type === 'note' && !store.inTrash(r.id) && (!r.parentId || !store.vaultOf(r.id));
+const allNotes = () => [...store.items.values()].filter(listed).map((r) => store.view(r.id));
+const looseNotes = () => allNotes().filter((v) => !v.parentId);
+function shownHere() {
+  if (special) return sorted(store.trashed());
+  if (folder) return sorted(store.children(folder));
+  if (!inNotes) return sorted(store.children(null).filter((v) => v.type !== 'note'));
+  return orderMode === 'mano' ? [...sorted(looseNotes()), ...allNotes().filter((v) => v.parentId).sort(byDefault)] : sorted(allNotes());
+}
 const orderMenu = () => menu('Ordenar', [
   ['abc', 'Por orden alfabético'], ['fecha', 'Lo más reciente arriba'], ['mano', 'A mi manera, arrastrando'],
 ].map(([mode, label]) => ['sort', label + (mode === orderMode ? ' ✓' : ''), async () => {
   // se empieza desde lo que hay en pantalla, si aquí nunca se ordenó a mano
-  if (mode === 'mano' && !store.children(folder).some((v) => v.pos !== null)) await store.reorder(shownIds());
+  if (mode === 'mano' && !(inNotes ? looseNotes() : shownHere()).some((v) => v.pos !== null)) await store.reorder(shownIds());
   orderMode = mode;
   try { localStorage.setItem('orden', mode); } catch { /* solo esta vez */ }
   renderList();
@@ -252,12 +273,13 @@ const orderMenu = () => menu('Ordenar', [
 }]));
 let dragging = false, renderLater = false;
 const saveOrder = () => act(store.reorder)(shownIds());
+const canSwap = (el) => !!el?.dataset.id && !!el.querySelector('.grip');
 function gripFor(v) {
   const grip = h('button', { className: 'icon grip', title: 'Arrastra para cambiarlo de sitio', 'aria-label': `Cambiar de sitio ${short(v)}. Flechas arriba y abajo` }, icon('grip'));
   // Se mueven las filas vecinas, nunca la que se arrastra: así no se suelta del dedo.
   const step = (up) => {
     const row = grip.parentElement, other = up ? row.previousElementSibling : row.nextElementSibling;
-    if (!other?.dataset.id) return false;
+    if (!canSwap(other)) return false;
     if (up) row.after(other); else row.before(other);
     return true;
   };
@@ -278,8 +300,8 @@ function gripFor(v) {
       for (;;) {
         const p = row.previousElementSibling, n = row.nextElementSibling;
         const mid = (el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
-        if (p?.dataset.id && y < mid(p)) step(true);
-        else if (n?.dataset.id && y > mid(n)) step(false);
+        if (canSwap(p) && y < mid(p)) step(true);
+        else if (canSwap(n) && y > mid(n)) step(false);
         else break;
       }
     };
@@ -310,6 +332,12 @@ function gripFor(v) {
 
 const calendarRow = () => h('div', { className: 'row' }, h('button', { className: 'go', onclick: () => go('#/cal') }, icon('cal'),
   h('span', { className: 't' }, h('b', { textContent: 'Calendario' }), h('small', { textContent: 'Tus citas de Google' }))));
+function notesRow() {
+  const n = allNotes().length;
+  return h('div', { className: 'row notesrow' }, h('button', { className: 'go', onclick: () => go('#/n') }, icon('note'),
+    h('span', { className: 't' }, h('b', { textContent: 'Notas' }), h('small', { textContent: n === 0 ? 'Aún no hay notas' : n === 1 ? '1 nota' : `${n} notas` }))),
+  h('button', { className: 'btn primary newnote', 'aria-label': 'Nota nueva', onclick: addNote }, icon('plus'), 'Nota'));
+}
 
 let searchRun = 0;
 function renderList() {
@@ -321,20 +349,23 @@ function renderList() {
   const crumb = (label, onclick, here) => h('button', { className: 'crumb', textContent: label, onclick, 'aria-current': here ? 'page' : null });
   const path = folder ? store.ancestors(folder) : [];
   crumbs.replaceChildren(...special
-    ? [crumb('Todas', () => goFolder(null)), '›', crumb('Papelera', () => {}, true)]
-    : [crumb('Todas', () => goFolder(null), !folder), ...path.flatMap((r, i) => ['›', crumb(short(store.view(r.id)), () => goFolder(r.id), i === path.length - 1)])]);
-  if (folder || special) crumbs.prepend(h('button', { className: 'icon up', title: 'Volver', 'aria-label': 'Volver atrás', onclick: () => goFolder(special ? null : store.items.get(folder)?.parentId) }, icon('back')));
+    ? [crumb('Inicio', () => goFolder(null)), '›', crumb('Papelera', () => {}, true)]
+    : inNotes ? [crumb('Inicio', () => goFolder(null)), '›', crumb('Notas', () => go('#/n'), true)]
+    : [crumb('Inicio', () => goFolder(null), !folder), ...path.flatMap((r, i) => ['›', crumb(short(store.view(r.id)), () => goFolder(r.id), i === path.length - 1)])]);
+  if (folder || special || inNotes) crumbs.prepend(h('button', { className: 'icon up', title: 'Volver', 'aria-label': 'Volver atrás', onclick: () => goFolder(special || inNotes ? null : store.items.get(folder)?.parentId) }, icon('back')));
   const locked = folder && store.isLocked(folder);
   $('#adds').hidden = !!special || !!locked;
+  $('#addnote').hidden = !folder && !inNotes; // en el inicio está en la fila «Notas»
+  $('#addfolder').hidden = $('#addfile').hidden = inNotes;
   $('#addfolder span').textContent = folder ? 'Subcarpeta' : 'Carpeta';
   if (!special && !locked && !query) crumbs.append(h('button', { className: 'crumb order', title: 'Cambiar el orden', onclick: orderMenu }, icon('sort'), 'Ordenar'));
   if (query) return search();
   if (locked) return list.replaceChildren(current
     ? h('div', { className: 'empty' }, h('h2', { textContent: 'Carpeta bloqueada' }))
     : unlockForm(store.vaultOf(folder), 'l'));
-  const found = sorted(special ? store.trashed() : store.children(folder));
-  list.replaceChildren(...(!folder && !special ? [calendarRow()] : []), ...found.map((v) => row(v)));
-  if (!found.length) list.append(special
+  const found = shownHere();
+  list.replaceChildren(...(!folder && !special && !inNotes ? [calendarRow(), notesRow()] : []), ...found.map((v) => row(v)));
+  if (!found.length && (folder || special || inNotes)) list.append(special
     ? h('div', { className: 'empty' }, h('h2', { textContent: 'La papelera está vacía' }))
     : h('div', { className: 'empty' }, h('h2', { textContent: folder ? 'Esta carpeta está vacía' : 'Aún no hay notas' }), h('p', { textContent: 'Pulsa «Nota» para escribir, o añade fotos y archivos.' })));
 }
@@ -445,7 +476,7 @@ function unlockForm(vault, key) {
       btn.disabled = false; btn.textContent = 'Abrir'; pw.select();
     }
   } }, icon('lock'), h('h2', { textContent: short(v) }), h('p', { textContent: 'Está encriptado. Escribe su contraseña.' }), withEye(pw), err, btn,
-    h('button', { type: 'button', className: 'btn', onclick: () => goFolder(store.items.get(vault)?.parentId) }, icon('back'), 'Volver'));
+    h('button', { type: 'button', className: 'btn', onclick: () => inNotes ? goList() : goFolder(store.items.get(vault)?.parentId) }, icon('back'), 'Volver'));
 }
 
 // ---------- archivos dentro de una nota ----------
@@ -484,12 +515,11 @@ async function renderDetail() {
   urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
   if (!current) {
     return main.replaceChildren(h('div', { className: 'homepage' },
-      h('div', { className: 'empty' }, h('h2', { textContent: 'Nada abierto' }), h('p', { textContent: 'Elige una nota de la lista o crea una nueva.' })),
-      special ? null : calendar.homePanel()));
+      h('div', { className: 'empty' }, h('h2', { textContent: 'Nada abierto' }), h('p', { textContent: 'Pulsa «Notas» y elige una, o crea una nueva.' }))));
   }
   const id = current, v = store.view(id);
   const bar = h('header', { className: 'bar' },
-    h('button', { id: 'back', className: 'icon', 'aria-label': 'Volver', onclick: () => backTo?.file === id && store.items.has(backTo.note) ? goItem(backTo.note) : goFolder(folder) }, icon('back')),
+    h('button', { id: 'back', className: 'icon', 'aria-label': 'Volver', onclick: () => backTo?.file === id && store.items.has(backTo.note) ? goItem(backTo.note) : goList() }, icon('back')),
     v.type === 'file' && h('span', { className: 'dtitle', textContent: short(v) }),
     h('span', { id: 'saved' }), h('span', { className: 'grow' }),
     !v.locked && h('button', { className: 'btn movebtn', title: 'Mover a otra carpeta', 'aria-label': 'Mover a otra carpeta', onclick: act(async () => { await flush(); await moveTo(store.view(id)); }) }, icon('move'), h('span', { textContent: 'Mover' })),
@@ -1034,7 +1064,7 @@ const newFolderIn = async (parentId) => {
   if (!id) return;
   clearQuery();
   toast('Carpeta creada');
-  if (folder === parentId && !current) renderList(); else goFolder(parentId);
+  if (folder === parentId && !current && !inNotes) renderList(); else goFolder(parentId);
 };
 const addFolder = act(() => newFolderIn(folder));
 const addFiles = act(async (files) => {
@@ -1042,7 +1072,7 @@ const addFiles = act(async (files) => {
   let last;
   for (const f of files) last = await store.create({ type: 'file', parentId, name: f.name, mime: f.type, body: await f.arrayBuffer() });
   clearQuery();
-  if (files.length === 1) goItem(last); else renderList();
+  if (files.length === 1) goItem(last); else if (inNotes) goFolder(null); else renderList();
   if (files.length) toast(files.length === 1 ? 'Archivo añadido' : `${files.length} archivos añadidos`);
 });
 function pickFiles(accept, cb) {
@@ -1074,7 +1104,7 @@ function itemMenu(id) {
       await flush();
       await store.trash(id);
       toast('Movido a la papelera');
-      if (current && store.inTrash(current)) { editor = null; goFolder(store.inTrash(folder ?? '') ? v.parentId : folder); }
+      if (current && store.inTrash(current)) { editor = null; if (inNotes) goList(); else goFolder(store.inTrash(folder ?? '') ? v.parentId : folder); }
       else if (folder && store.inTrash(folder)) goFolder(v.parentId);
       else renderList();
     }, true],
@@ -1637,6 +1667,7 @@ async function start() {
   await store.open();
   navigator.storage?.persist?.();
   await route();
+  calendar.mount();
   try { localStorage.removeItem('mensajes-leidos'); } catch { /* nada que quitar */ }
 }
 // Una sola ventana a la vez: dos editando lo mismo podrían pisarse.
