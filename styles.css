@@ -342,4 +342,5 @@ dialog.widebox{width:min(64rem,calc(100vw - 24px))}
 #sync:hover{background:var(--hover)}
 #sync.s-need{background:var(--mark);color:#181c24;font-weight:600}
 #sync.s-error{color:var(--danger)}
+#adds .last{order:1}
 #sync+#adds{border-top:0;padding-top:4px}
