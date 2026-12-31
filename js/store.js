@@ -99,7 +99,7 @@ export function view(id) {
   const p = vault ? plain.get(id) : r;
   return {
     id, parentId: r.parentId, type: r.type, size: r.size, created: r.created, updated: r.updated,
-    deletedAt: r.deletedAt, vault, locked, isVault: !!r.lock,
+    deletedAt: r.deletedAt, vault, locked, isVault: !!r.lock, pos: r.pos ?? null,
     name: (vault && vault !== id ? p?.name : r.name) || '',
     snippet: p?.snippet || '',
     mime: (vault && vault !== id ? p?.mime : r.mime) || '',
@@ -186,12 +186,13 @@ async function saveMeta(id, change, body) {
   const vault = vaultOf(id), key = keyFor(vault);
   const meta = { ...metaOf(id), ...change };
   const base = { ...rec(id), updated: Date.now() };
-  if (body !== undefined) base.size = body.length;
+  if (body !== undefined) base.size = body.byteLength ?? body.length;
   const r = await sealItem(base, meta, vault, key);
   await commit({ put: [r], contents: body === undefined ? [] : [await sealContent(r, body, key)] });
   if (vault) plain.set(id, meta);
 }
 export const updateNote = queued((id, { name, snippet, html }) => saveMeta(id, { name, snippet }, html));
+export const updateFile = queued((id, bytes, change = {}) => saveMeta(id, change, bytes));
 export const rename = queued((id, name) => saveMeta(id, { name }));
 
 // Reescribe un elemento y todo lo que contiene con otra clave (o sin ninguna).
@@ -218,9 +219,29 @@ export const move = queued(async (id, parentId) => {
   if (to && to !== from && (r.lock || hasInnerVault(id))) {
     throw new AppError('Ya tiene su propia contraseña. Quítasela antes de meterlo en una carpeta protegida.');
   }
-  if (from === to || from === id) return commit({ put: [{ ...r, parentId }] });
+  if (from === to || from === id) return commit({ put: [{ ...r, parentId, pos: null }] });
   keyFor(from);
-  await rekey(id, to, keyFor(to), { parentId });
+  await rekey(id, to, keyFor(to), { parentId, pos: null });
+});
+
+// Convierte una nota en carpeta: crea una con su nombre y mete la nota dentro.
+// Si la nota tenía contraseña, la contraseña pasa a la carpeta y nada queda sin encriptar.
+export const toFolder = queued(async (id) => {
+  const r = rec(id);
+  if (r.type === 'folder') throw new AppError('Ya es una carpeta.');
+  const vault = vaultOf(id), key = keyFor(vault), now = Date.now();
+  const meta = metaOf(id);
+  const line = (meta.name || meta.snippet).trim().split('\n')[0];
+  const name = (line.length > 40 ? line.slice(0, 38).trimEnd() + '…' : line) || 'Carpeta';
+  const base = { id: newId(), cid: newId(), parentId: r.parentId, type: 'folder', size: 0, created: now, updated: now, deletedAt: 0, lock: r.lock, pos: r.pos ?? null };
+  const inVault = r.lock ? base.id : vault, fmeta = { name, snippet: '', mime: '' };
+  await commit({ put: [
+    await sealItem(base, fmeta, inVault, key),
+    await sealItem({ ...r, parentId: base.id, lock: null, pos: null }, meta, inVault, key),
+  ] });
+  if (r.lock) { keys.set(base.id, key); keys.delete(id); }
+  if (inVault) { plain.set(base.id, fmeta); plain.set(id, meta); }
+  return base.id;
 });
 
 export const protect = queued(async (id, password) => {
@@ -260,6 +281,10 @@ export const lock = queued(async (id) => {
   keys.delete(id);
   for (const i of [id, ...descendants(id)]) plain.delete(i);
 });
+
+// Orden a mano: guarda el sitio de cada elemento dentro de su carpeta.
+export const reorder = queued((ids) =>
+  commit({ put: ids.filter((id) => items.has(id)).map((id, pos) => ({ ...items.get(id), pos })) }));
 
 export const trash = queued((id) => commit({ put: [{ ...rec(id), deletedAt: Date.now() }] }));
 export const restore = queued((id) =>
@@ -338,7 +363,7 @@ export const importBackup = queued(async (blob, folderName) => {
       id, cid: String(it.cid), parentId: ids.get(it.parentId) ?? root.id, type: it.type,
       name: String(it.name || ''), snippet: String(it.snippet || ''), mime: String(it.mime || ''),
       size: Number(it.size) || 0, created: Number(it.created) || now, updated: Number(it.updated) || now,
-      deletedAt: Number(it.deletedAt) || 0, lock: it.lock || null, enc: it.enc || null,
+      deletedAt: Number(it.deletedAt) || 0, lock: it.lock || null, enc: it.enc || null, pos: Number.isFinite(it.pos) ? it.pos : null,
     });
     if (content) contents.push(content.box ? { id, box: content.box } : { id, body: content.body });
   }

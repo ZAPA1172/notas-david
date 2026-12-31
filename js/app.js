@@ -1,8 +1,12 @@
+import { canTurn, turn, fromDataUrl, toDataUrl } from './photo.js';
 import * as store from './store.js';
-import { clean, toText, textToHtml, toDocument, TEXT_COLORS, MARK_COLORS } from './html.js';
+import * as calendar from './calendar.js';
+import { excerpt, find, marked, paint, parse, rangesIn, score } from './find.js';
+import { clean, esc, isInk, toText, textToHtml, toDocument, TEXT_COLORS, MARK_COLORS } from './html.js';
 import { zip, safeName } from './zip.js';
 import { makePdf } from './pdf.js';
 import { anchor, isMaps, kindOf, labelOf, linkify, pasteLinks, routeUrl, toUrl } from './links.js';
+import { canCapture, canTranslate, capture, cut, detect, LANGS, translate } from './utils.js';
 import { convert, docxToHtml, expand, NOTE_FILE } from './import.js';
 
 const $ = (s) => document.querySelector(s);
@@ -29,18 +33,26 @@ const ICONS = {
   bold: '<path d="M7 4h6a4 4 0 0 1 0 8H7zM7 12h7a4 4 0 0 1 0 8H7z" stroke-width="2.600"/>',
   italic: '<path d="M10 4h8M6 20h8M14 4l-4 16"/>',
   under: '<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14"/>',
-  color: '<path d="M6 16L12 3l6 13M8.500 11h7"/><path d="M5 21h14" stroke="#c62828" stroke-width="3"/>',
+  color: '<path d="M6 16L12 3l6 13M8.5 11h7"/><path d="M5 21h14" stroke="#c62828" stroke-width="3"/>',
   mark: '<path d="M9 14l7-10 4 3-7 10-4 1z"/><path d="M4 21h16" stroke="#ffd400" stroke-width="4"/>',
   head: '<path d="M6 4v16M18 4v16M6 12h12"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" stroke-width="2.200"/>',
   link: '<path d="M10 14a4 4 0 0 0 6 .5l3-3a4 4 0 0 0-6-6l-1.500 1.500M14 10a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 6 6l1.500-1.500"/>',
   pin: '<path d="M12 21c-4-5-7-8-7-12a7 7 0 0 1 14 0c0 4-3 7-7 12z"/><circle cx="12" cy="9" r="2.500"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>',
-  moon: '<path d="M20 14A8.500 8.500 0 0 1 10 4a8.500 8.500 0 1 0 10 10z"/>',
+  moon: '<path d="M20 14A8.5 8.5 0 0 1 10 4a8.5 8.5 0 1 0 10 10z"/>',
   auto: '<circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeoff: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M4 4l16 16"/>',
   chat: '<path d="M4 5h16v11H11l-5 4v-4H4zM8 9h8M8 12h5"/>',
+  clip: '<path d="M20 11l-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.300 17a1.6 1.6 0 0 1-2.3-2.3L14.500 7.500"/>',
+  turn: '<path d="M20 4v6h-6M20 10a8 8 0 1 0 .5 5"/>',
+  sort: '<path d="M7 4v16M3 16l4 4 4-4M14 6h7M14 12h5M14 18h3"/>',
+  grip: '<path d="M5 8h14M5 12h14M5 16h14"/>',
+  cal: '<path d="M4 6h16v15H4zM4 10.500h16M8 3v4M16 3v4M8 14h.01M12 14h.01M16 14h.01M8 17.500h.01M12 17.500h.01"/>',
+  lang: '<path d="M3 6h10M8 3v3M11 6c-1 4-4 7-7 8.500M5.500 9c1 2.500 3.500 4.500 6 5.500M12 21l4.500-11L21 21M13.500 17.500h6"/>',
+  shot: '<path d="M4 9V5h4M16 5h4v4M20 15v4h-4M8 19H4v-4"/><circle cx="12" cy="12" r="3.200"/>',
+  send: '<path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/>',
   undo: '<path d="M8 5L4 9l4 4M4 9h10a6 6 0 0 1 0 12h-3"/>',
 };
 function icon(name) {
@@ -61,16 +73,29 @@ function h(tag, props = {}, ...kids) {
 }
 
 // Contraseña con botón para verla mientras se escribe.
+// Es un cuadro de texto de una línea tapado con puntos, no una casilla normal: los
+// navegadores solo guardan y rellenan contraseñas en las casillas (<input>).
+const canMask = CSS.supports('-webkit-text-security', 'disc');
+function pwField(props) {
+  const el = canMask ? h('textarea', { ...props, className: 'pwbox masked', rows: 1, wrap: 'off' }) : h('input', { ...props, type: 'password' });
+  for (const [k, v] of [['autocomplete', 'off'], ['autocapitalize', 'off'], ['autocorrect', 'off'], ['spellcheck', 'false']]) el.setAttribute(k, v);
+  if (canMask) {
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); el.form?.requestSubmit(); } });
+    el.addEventListener('input', () => { if (/[\r\n]/.test(el.value)) el.value = el.value.replace(/[\r\n]+/g, ''); });
+  }
+  return el;
+}
 function withEye(input) {
   const btn = h('button', { type: 'button', className: 'icon eye' });
+  let shown = false;
   const show = (on) => {
-    input.type = on ? 'text' : 'password';
+    shown = on;
+    if (canMask) input.classList.toggle('masked', !on); else input.type = on ? 'text' : 'password';
     const label = on ? 'Ocultar contraseña' : 'Mostrar contraseña';
     btn.replaceChildren(icon(on ? 'eyeoff' : 'eye'));
     btn.title = label; btn.setAttribute('aria-label', label);
   };
-  btn.addEventListener('click', () => { show(input.type === 'password'); input.focus(); });
-  for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['spellcheck', 'false']]) input.setAttribute(k, v);
+  btn.addEventListener('click', () => { show(!shown); input.focus(); });
   show(false);
   return h('span', { className: 'pw' }, input, btn);
 }
@@ -108,7 +133,8 @@ function dialog(build) {
 const form = ({ title, text, fields = [], ok = 'Aceptar', danger, submit = (v) => v }) => dialog((close) => {
   const inputs = fields.map((f) => f.options
     ? h('select', { name: f.name }, f.options.map((o) => h('option', { value: o.value, textContent: o.label })))
-    : h('input', { name: f.name, type: f.type || 'text', autocomplete: f.autocomplete || 'off', required: f.type === 'password' || f.type === 'checkbox', checked: false, value: f.type === 'checkbox' ? 'on' : f.value || '' }));
+    : f.type === 'password' ? pwField({ name: f.name, required: true })
+    : h('input', { name: f.name, type: f.type || 'text', autocomplete: f.autocomplete || 'off', required: f.type === 'checkbox', checked: false, value: f.type === 'checkbox' ? 'on' : f.value || '' }));
   const err = h('p', { className: 'err', role: 'alert' });
   const go = h('button', { className: 'btn ' + (danger ? 'danger' : 'primary'), textContent: ok });
   const f = h('form', { onsubmit: async (e) => {
@@ -143,6 +169,8 @@ let folder = null;   // carpeta que se ve en la lista
 let current = null;  // elemento abierto a la derecha
 let special = '';    // 'trash'
 let query = '';
+let inside = false; // buscar también dentro de otras palabras
+const terms = () => parse(query, inside);
 let editor = null;
 const urls = [];
 
@@ -150,12 +178,16 @@ const go = (hash) => { if (location.hash === hash) return route(); location.hash
 const goFolder = (id) => go(id ? `#/f/${id}` : '#/');
 const goItem = (id) => go(`#/i/${id}`);
 const title = (v) => v.name || v.snippet.split('\n')[0].slice(0, 80) || (v.locked ? 'Protegido' : v.type === 'note' ? 'Nota sin título' : 'Sin nombre');
+// Para menús y ventanas: hay notas importadas cuyo título es casi todo el texto.
+const short = (v) => { const t = title(v).split('\n')[0].trim(); return t.length > 40 ? t.slice(0, 38).trimEnd() + '…' : t; };
 
 const route = act(async () => {
   await leaveEditor();
   clearPrint();
   const [, kind, id] = location.hash.split('/');
   current = null; special = '';
+  if (kind === 'cal') { folder = null; calendar.show(); renderList(); return renderDetail(); }
+  calendar.hide();
   if (kind === 'trash') { special = 'trash'; folder = null; }
   else if (kind && (!store.items.has(id) || store.inTrash(id))) { folder = null; history.replaceState(null, '', '#/'); }
   else if (kind === 'f') folder = id;
@@ -173,24 +205,115 @@ const fmtDate = (t) => {
 const fmtSize = (n) => n < 1e6 ? `${Math.max(1, Math.round(n / 1000))} KB` : `${(n / 1e6).toFixed(1).replace('.', ',')} MB`;
 const iconOf = (v) => v.type === 'file' ? (v.mime.startsWith('image/') ? 'photo' : 'file') : v.type;
 
-function row(v) {
+function row(v, hit) { // hit: palabra buscada y texto donde se ha encontrado
   let sub;
   if (v.type === 'folder') sub = 'Carpeta · ' + (v.locked ? 'cerrada con contraseña' : plural(store.children(v.id).length).toLowerCase());
   else if (v.locked) sub = v.type === 'note' ? 'Nota · cerrada con contraseña' : 'Archivo · cerrado con contraseña';
-  else sub = `${v.type === 'note' ? 'Nota' : 'Archivo'} · ${fmtDate(v.updated)} · ${v.type === 'file' ? fmtSize(v.size) : (v.name ? v.snippet : v.snippet.split('\n').slice(1).join(' ')).trim() || 'Sin más texto'}`;
-  const name = title(v);
-  return h('div', { className: 'row' + (v.id === current ? ' on' : '') },
+  else sub = `${v.type === 'note' ? 'Nota' : 'Archivo'} · ${fmtDate(v.updated)} · ${v.type === 'file' ? [v.snippet.replace(/\s+/g, ' ').slice(0, 200), fmtSize(v.size)].filter(Boolean).join(' · ') : (v.name ? v.snippet : v.snippet.split('\n').slice(1).join(' ')).trim() || 'Sin más texto'}`;
+  let name = title(v);
+  if (hit) {
+    // hay títulos que son casi toda la nota: se enseña el trozo donde está la palabra
+    if ((find(name, hit.q)[0]?.[0] ?? 0) > 30) name = excerpt(name, hit.q);
+    const up = store.items.get(v.parentId);
+    sub = [v.type === 'folder' ? 'Carpeta' : v.type === 'note' ? 'Nota' : 'Archivo', up && `en ${short(store.view(up.id))}`, v.locked ? 'cerrado con contraseña' : excerpt(hit.text, hit.q) || hit.text.replace(/\s+/g, ' ').slice(0, 100)].filter(Boolean).join(' · ');
+  }
+  const el = h('div', { className: 'row' + (v.id === current ? ' on' : '') + (hit ? ' found' : '') },
+    order() === 'mano' && !special && !query && gripFor(v),
     h('button', { className: 'go', onclick: () => special === 'trash' ? trashMenu(v) : v.type === 'folder' ? goFolder(v.id) : goItem(v.id) },
-      icon(iconOf(v)), h('span', { className: 't' }, h('b', { textContent: name }), h('small', { textContent: sub })),
+      icon(iconOf(v)), h('span', { className: 't' }, h('b', {}, hit ? marked(name, hit.q) : name), h('small', {}, hit ? marked(sub, hit.q) : sub)),
       v.isVault && h('span', { className: 'pad' + (v.locked ? '' : ' off'), title: v.locked ? 'Con contraseña, cerrada' : 'Con contraseña, abierta ahora' }, icon(v.locked ? 'lock' : 'open'))),
-    h('button', { className: 'icon', 'aria-label': `Opciones de ${name}`, onclick: () => special === 'trash' ? trashMenu(v) : itemMenu(v.id) }, icon('dots')));
+    h('button', { className: 'icon', 'aria-label': `Opciones de ${short(v)}`, onclick: () => special === 'trash' ? trashMenu(v) : itemMenu(v.id) }, icon('dots')));
+  el.dataset.id = v.id;
+  return el;
 }
 const plural = (n) => n === 0 ? 'Vacía' : n === 1 ? '1 elemento' : `${n} elementos`;
-const sorted = (list) => list.sort((a, b) => (b.type === 'folder') - (a.type === 'folder') ||
-  (a.type === 'folder' ? title(a).localeCompare(title(b), 'es') : b.updated - a.updated));
+
+// ---------- orden ----------
+// 'fecha' (lo último arriba), 'abc' o 'mano' (el que se deja arrastrando).
+let orderMode = 'fecha';
+try { orderMode = localStorage.getItem('orden') || 'fecha'; } catch { /* sin permiso: por fecha */ }
+const order = () => orderMode;
+const byName = (a, b) => title(a).localeCompare(title(b), 'es', { numeric: true, sensitivity: 'base' });
+const byDefault = (a, b) => (b.type === 'folder') - (a.type === 'folder') ||
+  (a.type === 'folder' || orderMode === 'abc' ? byName(a, b) : b.updated - a.updated);
+// a mano: lo que aún no tiene sitio, arriba
+const sorted = (list) => list.sort((a, b) => orderMode !== 'mano' ? byDefault(a, b)
+  : (a.pos !== null) - (b.pos !== null) || (a.pos === null ? byDefault(a, b) : a.pos - b.pos));
+const shownIds = () => [...$('#list').querySelectorAll('.row[data-id]')].map((r) => r.dataset.id);
+const orderMenu = () => menu('Ordenar', [
+  ['abc', 'Por orden alfabético'], ['fecha', 'Lo más reciente arriba'], ['mano', 'A mi manera, arrastrando'],
+].map(([mode, label]) => ['sort', label + (mode === orderMode ? ' ✓' : ''), async () => {
+  // se empieza desde lo que hay en pantalla, si aquí nunca se ordenó a mano
+  if (mode === 'mano' && !store.children(folder).some((v) => v.pos !== null)) await store.reorder(shownIds());
+  orderMode = mode;
+  try { localStorage.setItem('orden', mode); } catch { /* solo esta vez */ }
+  renderList();
+  if (mode === 'mano') toast('Arrastra desde las tres rayitas de la izquierda');
+}]));
+let dragging = false, renderLater = false;
+const saveOrder = () => act(store.reorder)(shownIds());
+function gripFor(v) {
+  const grip = h('button', { className: 'icon grip', title: 'Arrastra para cambiarlo de sitio', 'aria-label': `Cambiar de sitio ${short(v)}. Flechas arriba y abajo` }, icon('grip'));
+  // Se mueven las filas vecinas, nunca la que se arrastra: así no se suelta del dedo.
+  const step = (up) => {
+    const row = grip.parentElement, other = up ? row.previousElementSibling : row.nextElementSibling;
+    if (!other?.dataset.id) return false;
+    if (up) row.after(other); else row.before(other);
+    return true;
+  };
+  grip.onkeydown = (e) => {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    if (step(e.key === 'ArrowUp')) { grip.scrollIntoView({ block: 'nearest' }); saveOrder(); }
+  };
+  grip.onpointerdown = (e) => {
+    if (e.button || dragging) return;
+    e.preventDefault();
+    const row = grip.parentElement, box = $('#list');
+    const before = shownIds().join();
+    let y = e.clientY, frame;
+    dragging = true;
+    row.classList.add('drag');
+    const place = () => {
+      for (;;) {
+        const p = row.previousElementSibling, n = row.nextElementSibling;
+        const mid = (el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; };
+        if (p?.dataset.id && y < mid(p)) step(true);
+        else if (n?.dataset.id && y > mid(n)) step(false);
+        else break;
+      }
+    };
+    const tick = () => {
+      const r = box.getBoundingClientRect();
+      const d = y < r.top + 40 ? -9 : y > r.bottom - 40 ? 9 : 0;
+      if (d) { box.scrollTop += d; place(); }
+      frame = requestAnimationFrame(tick);
+    };
+    const move = (ev) => { if (ev.pointerId === e.pointerId) { y = ev.clientY; place(); } };
+    const end = (ev) => {
+      if (ev.pointerId !== e.pointerId) return;
+      cancelAnimationFrame(frame);
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      row.classList.remove('drag');
+      dragging = false;
+      const ids = shownIds();
+      act(async () => {
+        if (ids.join() !== before) await store.reorder(ids);
+        if (renderLater) { renderLater = false; renderList(); }
+      })();
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+    frame = requestAnimationFrame(tick);
+  };
+  return grip;
+}
+
+const calendarRow = () => h('div', { className: 'row' }, h('button', { className: 'go', onclick: () => go('#/cal') }, icon('cal'),
+  h('span', { className: 't' }, h('b', { textContent: 'Calendario' }), h('small', { textContent: 'Tus citas de Google' }))));
 
 let searchRun = 0;
 function renderList() {
+  if (dragging) { renderLater = true; return; }
   searchRun++;
   document.body.classList.toggle('open', !!current);
   $('#lockall').hidden = !store.openVaults().length;
@@ -199,41 +322,119 @@ function renderList() {
   const path = folder ? store.ancestors(folder) : [];
   crumbs.replaceChildren(...special
     ? [crumb('Todas', () => goFolder(null)), '›', crumb('Papelera', () => {}, true)]
-    : [crumb('Todas', () => goFolder(null), !folder), ...path.flatMap((r, i) => ['›', crumb(title(store.view(r.id)), () => goFolder(r.id), i === path.length - 1)])]);
+    : [crumb('Todas', () => goFolder(null), !folder), ...path.flatMap((r, i) => ['›', crumb(short(store.view(r.id)), () => goFolder(r.id), i === path.length - 1)])]);
   if (folder || special) crumbs.prepend(h('button', { className: 'icon up', title: 'Volver', 'aria-label': 'Volver atrás', onclick: () => goFolder(special ? null : store.items.get(folder)?.parentId) }, icon('back')));
   const locked = folder && store.isLocked(folder);
   $('#adds').hidden = !!special || !!locked;
   $('#addfolder span').textContent = folder ? 'Subcarpeta' : 'Carpeta';
+  if (!special && !locked && !query) crumbs.append(h('button', { className: 'crumb order', title: 'Cambiar el orden', onclick: orderMenu }, icon('sort'), 'Ordenar'));
   if (query) return search();
   if (locked) return list.replaceChildren(current
     ? h('div', { className: 'empty' }, h('h2', { textContent: 'Carpeta bloqueada' }))
     : unlockForm(store.vaultOf(folder), 'l'));
   const found = sorted(special ? store.trashed() : store.children(folder));
-  list.replaceChildren(...found.map(row));
+  list.replaceChildren(...(!folder && !special ? [calendarRow()] : []), ...found.map((v) => row(v)));
   if (!found.length) list.append(special
     ? h('div', { className: 'empty' }, h('h2', { textContent: 'La papelera está vacía' }))
     : h('div', { className: 'empty' }, h('h2', { textContent: folder ? 'Esta carpeta está vacía' : 'Aún no hay notas' }), h('p', { textContent: 'Pulsa «Nota» para escribir, o añade fotos y archivos.' })));
 }
 
-const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-async function search() {
-  const run = searchRun, q = fold(query), found = [];
-  let hidden = 0;
-  for (const id of [...store.items.keys()]) {
+// Lo que contiene lo buscado: [{ v, text, points }], lo más parecido primero.
+// `ids` limita dónde se mira; `stop` corta si ya no interesa. found.more: cuántos hay solo por dentro de otras palabras.
+async function seek(q, ids = [...store.items.keys()], stop = () => false) {
+  const found = [], wide = { ...q, inside: true };
+  let more = 0;
+  for (const id of ids) {
     if (!store.items.has(id) || store.inTrash(id)) continue;
     const v = store.view(id);
-    if (v.locked) hidden++;
-    if (fold(v.name).includes(q)) found.push(v);
-    else if (v.type === 'note' && !v.locked && fold(toText(await store.read(id).catch(() => ''))).includes(q)) found.push(v);
-    if (run !== searchRun) return;
+    const text = v.type === 'file' ? v.snippet : v.type === 'note' && !v.locked ? toText(await store.read(id).catch(() => '')) : '';
+    if (stop()) return null;
+    const points = score(v.name, text, q);
+    if (points) found.push({ v, text, points }); else if (!q.inside && score(v.name, text, wide)) more++;
   }
-  $('#list').replaceChildren(...sorted(found).map(row),
-    ...(found.length ? [] : [h('div', { className: 'empty' }, h('h2', { textContent: 'Sin resultados' }), h('p', { textContent: hidden ? 'No se busca dentro de lo protegido mientras está bloqueado.' : 'Prueba con otra palabra.' }))]));
+  const place = new Map(sorted(found.map((f) => f.v)).map((v, i) => [v.id, i]));
+  found.sort((a, b) => b.points - a.points || place.get(a.v.id) - place.get(b.v.id));
+  found.more = more;
+  return found;
 }
+const closedVaults = () => [...store.items.values()].filter((r) => r.lock && store.isLocked(r.id) && !store.inTrash(r.id)).map((r) => r.id);
+
+async function search() {
+  const run = searchRun, q = terms();
+  const found = await seek(q, undefined, () => run !== searchRun);
+  if (!found || run !== searchRun) return;
+  const closed = closedVaults().length;
+  $('#list').replaceChildren(
+    ...(closed ? [h('div', { className: 'row' }, h('button', { className: 'go', onclick: act(searchClosed) }, icon('lock'),
+      h('span', { className: 't' }, h('b', { textContent: 'Buscar también en lo protegido' }), h('small', { textContent: closed === 1 ? 'Hay 1 sitio cerrado con contraseña' : `Hay ${closed} sitios cerrados con contraseña` }))))] : []),
+    ...found.map(({ v, text }) => row(v, { q, text })),
+    ...(found.length ? [] : [h('div', { className: 'empty' }, h('h2', { textContent: 'Sin resultados' }), h('p', { textContent: closed ? 'Puede estar en lo protegido: pulsa arriba y escribe la contraseña.' : 'Prueba con otra palabra.' }))]),
+    ...(found.more ? [h('button', { className: 'btn wide', textContent: `Ver ${found.more} más donde sale dentro de otra palabra`, onclick: () => { inside = true; hitNow = 0; renderList(); } })] : []));
+  showHits(false);
+}
+
+// Lo encriptado no se puede mirar sin su contraseña: se pide, se busca dentro
+// y lo que no tenga la palabra se vuelve a cerrar en el acto.
+async function searchClosed() {
+  const said = query, q = terms();
+  if (!said) return;
+  const opened = await form({
+    title: 'Buscar en lo protegido', text: `Escribe la contraseña para buscar «${said}» dentro. Se mirará en todo lo que se abra con ella.`, ok: 'Buscar',
+    fields: [{ name: 'pw', type: 'password', label: 'Contraseña' }],
+    submit: async ({ pw }) => {
+      const ok = [];
+      let broken = null;
+      toast('Buscando…');
+      for (const id of closedVaults()) {
+        try { await store.unlock(id, pw); ok.push(id); } catch (e) { if (!(e instanceof store.AppError)) broken = e; }
+      }
+      if (!ok.length) throw broken || new store.AppError('Esa contraseña no abre nada de lo que está cerrado.');
+      return ok;
+    },
+  });
+  if (!opened) return;
+  touch();
+  const hits = [];
+  for (const id of opened) {
+    const inside = (await seek(q, [id, ...store.descendants(id)])).filter((f) => f.v.type !== 'folder' || f.v.id !== id);
+    if (inside.length) hits.push(...inside); else await store.lock(id);
+  }
+  if (!hits.length) { renderList(); return toast(`«${said}» no está en lo que abre esa contraseña. Lo he vuelto a cerrar.`); }
+  if (hits.length === 1 && hits[0].v.type !== 'folder') return goItem(hits[0].v.id);
+  if (current && opened.includes(store.vaultOf(current))) await route(); else renderList();
+  toast(`Encontrado en ${hits.length} sitios. Pulsa el que quieras.`);
+}
+
+// ---------- palabras marcadas en la nota abierta ----------
+let hits = [], hitNow = 0, hitsOff = '';
+function clearHits() { hits = []; paint([]); $('#hits')?.remove(); document.querySelectorAll('.hit').forEach((x) => x.classList.remove('hit')); }
+function goHit(n, scroll = true) {
+  hitNow = (n + hits.length) % hits.length;
+  paint(hits, hits[hitNow]);
+  $('#hits b').textContent = `${hitNow + 1} de ${hits.length}`;
+  const box = $('#detail .scroll');
+  if (scroll) box.scrollTop += hits[hitNow].getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
+}
+function showHits(scroll = true) {
+  clearHits();
+  if (!query || !current || hitsOff === current + query) return;
+  const about = $('#detail .about'), body = editor?.id === current ? editor.body : null;
+  if (about) about.classList.toggle('hit', find(about.value, terms()).length > 0);
+  if (!body) return;
+  editor.titleEl.classList.toggle('hit', find(editor.titleEl.value, terms()).length > 0);
+  hits = rangesIn(body, terms());
+  if (!hits.length) return;
+  const step = (n, label) => h('button', { className: 'icon' + (n > 0 ? ' down' : ' upw'), title: label, 'aria-label': label, onclick: () => goHit(hitNow + n) }, icon('back'));
+  $('#detail .scroll').before(h('div', { id: 'hits' }, h('span', { textContent: `«${query}»` }), h('b', { role: 'status' }), h('span', { className: 'grow' }),
+    step(-1, 'Anterior'), step(1, 'Siguiente'), h('button', { className: 'btn small', textContent: 'Quitar marcas', onclick: () => { hitsOff = current + query; clearHits(); } })));
+  goHit(Math.min(hitNow, hits.length - 1), scroll);
+}
+let hitTimer; // al escribir en la nota, las marcas se ponen al día
+document.addEventListener('input', (e) => { if (hits.length && e.target.closest?.('#body')) { clearTimeout(hitTimer); hitTimer = setTimeout(() => showHits(false), 400); } });
 
 function unlockForm(vault, key) {
   const v = store.view(vault);
-  const pw = h('input', { type: 'password', autocomplete: 'off', id: 'pw-' + key, required: true, 'aria-label': 'Contraseña' });
+  const pw = pwField({ required: true, 'aria-label': 'Contraseña' });
   const err = h('p', { className: 'err', role: 'alert' });
   const btn = h('button', { className: 'btn primary', textContent: 'Abrir' });
   return h('form', { className: 'unlock', onsubmit: async (e) => {
@@ -243,21 +444,57 @@ function unlockForm(vault, key) {
       err.textContent = x instanceof store.AppError ? x.message : 'No se ha podido abrir.';
       btn.disabled = false; btn.textContent = 'Abrir'; pw.select();
     }
-  } }, icon('lock'), h('h2', { textContent: title(v) }), h('p', { textContent: 'Está encriptado. Escribe su contraseña.' }), withEye(pw), err, btn,
+  } }, icon('lock'), h('h2', { textContent: short(v) }), h('p', { textContent: 'Está encriptado. Escribe su contraseña.' }), withEye(pw), err, btn,
     h('button', { type: 'button', className: 'btn', onclick: () => goFolder(store.items.get(vault)?.parentId) }, icon('back'), 'Volver'));
 }
+
+// ---------- archivos dentro de una nota ----------
+// El archivo se guarda en la misma carpeta que la nota, y la nota lleva un enlace a él
+// («#/a/» + cid). El cid no cambia al mover, proteger ni restaurar una copia.
+const FILE_LINK = '#/a/';
+function linkedFile(cid, noteId) {
+  const note = store.items.get(noteId), rootOf = (id) => store.ancestors(id)[0]?.id;
+  const score = (r) => (store.inTrash(r.id) ? 0 : 4) + (r.parentId === note.parentId ? 2 : 0) + (rootOf(r.id) === rootOf(noteId) ? 1 : 0);
+  return [...store.items.values()].filter((r) => r.type === 'file' && r.cid === cid).sort((a, b) => score(b) - score(a))[0] ?? null;
+}
+// Los archivos de una nota que están a su lado: la acompañan cuando se mueve o se protege.
+async function filesOf(noteId) {
+  const note = store.items.get(noteId);
+  if (note?.type !== 'note' || store.isLocked(noteId)) return [];
+  const cids = new Set([...(await store.read(noteId)).matchAll(/href="#\/a\/([\w-]+)"/g)].map((m) => m[1]));
+  return [...cids].map((c) => linkedFile(c, noteId)).filter((r) => r && r.parentId === note.parentId && !r.lock && !store.inTrash(r.id)).map((r) => r.id);
+}
+async function moveAll(id, to) {
+  const files = await filesOf(id);
+  await store.move(id, to);
+  for (const f of files) await store.move(f, to);
+}
+async function folderFrom(noteId) {
+  const files = await filesOf(noteId);
+  const id = await store.toFolder(noteId);
+  for (const f of files) await store.move(f, id);
+  return id;
+}
+let backTo = null; // la nota desde la que se abrió un archivo
 
 // ---------- detalle ----------
 async function renderDetail() {
   const main = $('#detail');
+  clearHits(); hitNow = 0;
   urls.splice(0).forEach((u) => URL.revokeObjectURL(u));
-  if (!current) return main.replaceChildren(h('div', { className: 'empty' }, h('h2', { textContent: 'Nada abierto' }), h('p', { textContent: 'Elige una nota de la lista o crea una nueva.' })));
+  if (!current) {
+    return main.replaceChildren(h('div', { className: 'homepage' },
+      h('div', { className: 'empty' }, h('h2', { textContent: 'Nada abierto' }), h('p', { textContent: 'Elige una nota de la lista o crea una nueva.' })),
+      special ? null : calendar.homePanel()));
+  }
   const id = current, v = store.view(id);
   const bar = h('header', { className: 'bar' },
-    h('button', { id: 'back', className: 'icon', 'aria-label': 'Volver', onclick: () => goFolder(folder) }, icon('back')),
-    v.type === 'file' && h('span', { className: 'dtitle', textContent: title(v) }),
+    h('button', { id: 'back', className: 'icon', 'aria-label': 'Volver', onclick: () => backTo?.file === id && store.items.has(backTo.note) ? goItem(backTo.note) : goFolder(folder) }, icon('back')),
+    v.type === 'file' && h('span', { className: 'dtitle', textContent: short(v) }),
     h('span', { id: 'saved' }), h('span', { className: 'grow' }),
+    !v.locked && h('button', { className: 'btn movebtn', title: 'Mover a otra carpeta', 'aria-label': 'Mover a otra carpeta', onclick: act(async () => { await flush(); await moveTo(store.view(id)); }) }, icon('move'), h('span', { textContent: 'Mover' })),
     v.type === 'note' && !v.locked && h('button', { className: 'icon', title: 'Preguntar a Claude', 'aria-label': 'Preguntar a Claude', onclick: act(() => askClaude(id)) }, icon('chat')),
+    v.type === 'note' && !v.locked && h('button', { className: 'icon', title: 'Enviar por correo', 'aria-label': 'Enviar por correo', onclick: act(() => mailNote(id)) }, icon('send')),
     !v.locked && h('button', { className: 'icon', title: 'Imprimir', 'aria-label': 'Imprimir', onclick: act(() => printItem(id)) }, icon('print')),
     !v.locked && h('button', { className: 'icon', title: 'Compartir', 'aria-label': 'Compartir', onclick: act(() => share(id)) }, icon('share')),
     h('button', { className: 'icon', 'aria-label': 'Opciones', onclick: () => itemMenu(id) }, icon('dots')));
@@ -266,6 +503,7 @@ async function renderDetail() {
   if (id !== current) return;
   main.replaceChildren(bar, ...(v.type === 'note' ? noteEditor(v, body) : fileViewer(v, body)));
   if (v.type === 'note' && !v.name && !body) $('#body').focus();
+  showHits();
 }
 
 function fileViewer(v, buf) {
@@ -284,7 +522,49 @@ function fileViewer(v, buf) {
     return h('div', { className: 'empty' }, h('h2', { textContent: 'Sin vista previa' }), h('p', { textContent: 'Guárdalo o compártelo para abrirlo con otra app.' }),
       h('button', { className: 'btn primary', textContent: 'Guardar o compartir', onclick: act(() => share(v.id)) }));
   }
-  return [h('div', { className: 'viewer' }, el)];
+  const turnBtn = m.startsWith('image/') && canTurn(m) && h('button', { className: 'btn turn', onclick: act(async () => {
+    turnBtn.disabled = true;
+    try {
+      await flush();
+      const out = await turnPhoto(new Blob([buf], { type: m }));
+      const bytes = await out.arrayBuffer();
+      const ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }[out.type];
+      // si cambia el tipo de foto (HEIC a JPG), cambia también el final del nombre
+      const kept = out.type === m || m === 'image/jpg';
+      await store.updateFile(v.id, bytes, kept ? {} : { mime: out.type, name: v.name.replace(/\.[^.]+$/, '') + '.' + ext });
+      if (current !== v.id) return;
+      if (!kept) return renderList(), renderDetail();
+      buf = bytes; el.src = url(m);
+      renderList();
+    } finally { turnBtn.disabled = false; }
+  }) }, icon('turn'), 'Girar');
+  if (turnBtn) el.addEventListener('error', () => turnBtn.remove());
+  // Lo que se escribe sobre la foto o el archivo va en su ficha: se mueve, se encripta y se busca con él.
+  const text = h('textarea', { className: 'about', rows: 2, value: v.snippet, placeholder: m.startsWith('image/') ? 'Escribe algo sobre esta foto…' : 'Escribe algo sobre este archivo…', 'aria-label': 'Texto sobre este archivo', oninput: () => {
+    cap.dirty = true;
+    $('#saved').textContent = 'Guardando…';
+    clearTimeout(cap.timer);
+    cap.timer = setTimeout(() => flush().catch(fail), 500);
+  } });
+  const cap = caption = { id: v.id, el: text, dirty: false, timer: 0 };
+  return [h('div', { className: 'viewer' }, el), h('div', { className: 'under' }, text, turnBtn)];
+}
+let caption = null;
+async function saveCaption() {
+  const cap = caption;
+  if (!cap) return;
+  clearTimeout(cap.timer);
+  if (cap.saving) await cap.saving.catch(() => {});
+  if (!cap.dirty || !store.items.has(cap.id)) return;
+  cap.dirty = false;
+  cap.saving = store.updateFile(cap.id, undefined, { snippet: cap.el.value.trim() });
+  try { await cap.saving; } catch (e) {
+    cap.dirty = true;
+    if (caption === cap && $('#saved')) $('#saved').textContent = 'Sin guardar';
+    throw e;
+  }
+  if (caption === cap && !cap.dirty && $('#saved')) $('#saved').textContent = 'Guardado';
+  if (!query) renderList();
 }
 
 function noteEditor(v, html) {
@@ -297,6 +577,7 @@ function noteEditor(v, html) {
   const changed = () => {
     // Chrome añade tamaños de letra al insertar; aquí sobran
     for (const el of body.querySelectorAll('[style*="font-size"]')) dropStyle(el, 'font-size');
+    for (const el of body.querySelectorAll('[style*="color"]')) if (isInk(el.style.color)) dropStyle(el, 'color');
     ed.dirty = true; blank();
     $('#saved').textContent = 'Guardando…';
     clearTimeout(ed.timer);
@@ -414,10 +695,77 @@ function noteEditor(v, html) {
         changed();
       }) }),
       h('button', { className: 'btn', textContent: 'Quitar', title: 'Quita el enlace y deja el texto', onclick: () => { hideCard(); a.replaceWith(...a.childNodes); changed(); } }));
+    placeCard(a);
+  };
+  const placeCard = (a) => {
     card.hidden = false;
     const box = card.offsetParent.getBoundingClientRect(), rects = a.getClientRects(), r = rects[rects.length - 1];
     card.style.top = `${r.bottom - box.top + 6}px`;
     card.style.left = `${Math.max(8, Math.min(r.left - box.left, box.width - card.offsetWidth - 8))}px`;
+  };
+
+  // ----- archivos -----
+  const showFileCard = (a) => {
+    const file = () => {
+      const r = linkedFile(a.getAttribute('href').slice(FILE_LINK.length), v.id);
+      if (!r) throw new store.AppError('Ese archivo ya no está guardado aquí.');
+      if (store.inTrash(r.id)) throw new store.AppError('Ese archivo está en la papelera. Restáuralo para poder abrirlo.');
+      return r.id;
+    };
+    card.replaceChildren(
+      h('button', { className: 'btn primary', onclick: act(async () => { const id = file(); backTo = { file: id, note: v.id }; hideCard(); goItem(id); }) }, icon('file'), 'Abrir'),
+      h('button', { className: 'btn', textContent: 'Compartir', onclick: act(async () => {
+        const id = file();
+        hideCard();
+        if (store.isLocked(id)) throw new store.AppError('Ese archivo está bloqueado. Ábrelo primero con su contraseña.');
+        await share(id);
+      }) }),
+      h('button', { className: 'btn', textContent: 'Quitar', title: 'Lo quita de la nota; el archivo sigue en la carpeta', onclick: () => { hideCard(); a.remove(); changed(); toast('Quitado de la nota. El archivo sigue en su carpeta.'); } }));
+    placeCard(a);
+  };
+  const attach = async (files, at) => {
+    for (const f of files) {
+      const id = await store.create({ type: 'file', parentId: store.items.get(v.id).parentId, name: f.name, mime: f.type, body: await f.arrayBuffer() });
+      if (editor !== ed) return renderList();
+      insertLink(at, FILE_LINK + store.items.get(id).cid, f.name);
+      at = saveRange();
+    }
+    renderList();
+    if (files.length) toast(files.length === 1 ? 'Archivo añadido a la nota' : `${files.length} archivos añadidos a la nota`);
+  };
+  // Una nota con su propia contraseña no puede proteger lo que tiene al lado: pasa a una carpeta con esa misma contraseña.
+  const roomForFiles = async () => {
+    if (!store.view(v.id).isVault) return true;
+    await flush();
+    const ok = await form({ title: 'Primero, una carpeta', ok: 'Crear la carpeta',
+      text: 'Esta nota tiene su propia contraseña. Para que el archivo también quede protegido, la nota pasará a una carpeta con la misma contraseña.',
+      submit: () => folderFrom(v.id) });
+    if (ok) { await route(); toast('Hecho. Pulsa otra vez el clip para elegir el archivo.'); }
+    return false;
+  };
+  const pickAttach = act(async () => {
+    const at = saveRange();
+    hideCard();
+    if (store.view(v.id).isVault) return void await roomForFiles();
+    pickFiles('', act((files) => attach(files, at)));
+  });
+
+  // Al tocar una foto aparece el botón para girarla; se queda para poder repetir.
+  const showPhotoCard = (img, y) => {
+    const btn = h('button', { className: 'btn', onclick: act(async () => {
+      btn.disabled = true;
+      try {
+        const src = await toDataUrl(await turnPhoto(fromDataUrl(img.src)));
+        if (editor !== ed || !img.isConnected) return;
+        img.src = src;
+        changed();
+      } finally { btn.disabled = false; }
+    }) }, icon('turn'), 'Girar');
+    card.replaceChildren(btn);
+    card.hidden = false;
+    const box = card.offsetParent.getBoundingClientRect(), r = img.getBoundingClientRect();
+    card.style.top = `${Math.max(r.top + 8, Math.min(y - card.offsetHeight / 2, r.bottom - card.offsetHeight - 8)) - box.top}px`;
+    card.style.left = `${Math.max(8, r.left - box.left + 8)}px`;
   };
 
   const picker = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
@@ -440,6 +788,35 @@ function noteEditor(v, html) {
       changed();
     }
   };
+
+  // ----- traducir y capturar -----
+  const translateMenu = act(async () => {
+    const at = saveRange(), picked = at ? getSelection().toString().trim() : '';
+    hideCard();
+    const text = picked || toText(body.innerHTML).replace(/\[foto\]/g, '').trim();
+    if (!text) throw new store.AppError('Escribe algo o marca el texto que quieras traducir.');
+    const photo = picked && at.cloneContents().querySelector('img');
+    const r = await translateDialog(text, { whole: !picked, swap: !!picked && !photo });
+    if (!r || editor !== ed) return;
+    body.focus();
+    const s = getSelection(), html = r.text.split('\n').map(esc).join('<br>');
+    if (r.how === 'swap') { s.removeAllRanges(); s.addRange(at); } else {
+      let block = picked ? at.endContainer : body.lastChild;
+      while (block && block !== body && block.parentNode !== body) block = block.parentNode;
+      s.selectAllChildren(block || body); s.collapseToEnd();
+      document.execCommand('insertParagraph');
+    }
+    document.execCommand('insertHTML', false, html);
+    changed();
+  });
+  const shoot = act(async () => {
+    const at = saveRange();
+    hideCard();
+    const file = await screenshot();
+    if (!file || editor !== ed) return;
+    range = at;
+    await addPhotos([file]);
+  });
 
   body.addEventListener('input', () => {
     hideCard();
@@ -464,12 +841,19 @@ function noteEditor(v, html) {
   }));
   body.addEventListener('drop', act(async (e) => {
     e.preventDefault(); e.stopPropagation();
-    await addPhotos([...e.dataTransfer.files].filter((f) => f.type.startsWith('image/')));
+    const all = [...e.dataTransfer.files], isPhoto = (f) => f.type.startsWith('image/');
+    const others = all.filter((f) => !isPhoto(f));
+    if (others.length && !await roomForFiles()) return;
+    await addPhotos(all.filter(isPhoto));
+    if (others.length) await attach(others, saveRange());
   }));
   body.addEventListener('click', (e) => {
     const a = e.target.closest('a[href]');
+    const img = !a && e.target.closest('img');
+    if (img && canTurn(img.src.slice(5).split(';')[0])) return showPhotoCard(img, e.clientY);
     if (!a) return hideCard();
     e.preventDefault();
+    if (a.getAttribute('href').startsWith(FILE_LINK)) return showFileCard(a);
     if (e.metaKey || e.ctrlKey) window.open(a.href, '_blank', 'noopener'); else showCard(a);
   });
   blank();
@@ -484,7 +868,10 @@ function noteEditor(v, html) {
         range = saveRange();
         picker.click();
       }),
+      tool('clip', 'Añadir archivo', pickAttach),
       tool('link', 'Insertar enlace o ruta', linkMenu),
+      tool('lang', 'Traducir lo marcado', translateMenu),
+      canCapture() && tool('shot', 'Captura de pantalla', shoot),
       h('span', { className: 'sep' }),
       tool('italic', 'Cursiva', () => exec('italic'), 'italic'),
       tool('under', 'Subrayado', () => exec('underline'), 'underline'),
@@ -497,6 +884,97 @@ function noteEditor(v, html) {
 }
 document.addEventListener('selectionchange', () => editor?.marks());
 
+// ---------- traducir ----------
+function translateDialog(text, { whole, swap }) {
+  const brief = text.length > 400 ? text.slice(0, 400).trimEnd() + '…' : text;
+  const copy = (t, ok) => navigator.clipboard.writeText(t).then(() => toast(ok), () => toast('No se ha podido copiar.'));
+  let to = 'es';
+  try { to = LANGS[localStorage.getItem('traducir-a')] ? localStorage.getItem('traducir-a') : 'es'; } catch { /* al español */ }
+  const pick = (name, extra) => h('select', { name }, [...extra, ...Object.entries(LANGS)].map(([value, label]) => h('option', { value, textContent: label })));
+  const target = pick('to', []);
+  target.value = to;
+  return dialog((close) => {
+    const head = [h('h2', { textContent: whole ? 'Traducir la nota' : 'Traducir lo marcado' }), h('div', { className: 'trtext', textContent: brief })];
+    if (!canTranslate()) return [...head,
+      h('p', { textContent: 'Este navegador no trae traductor. Puedo copiar el texto y abrir Google Traductor para que lo pegues allí. Ojo: lo que pegues lo recibe Google.' }),
+      h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Cancelar', onclick: () => close(null) }),
+        h('a', { className: 'btn primary', href: 'https://translate.google.com/?sl=auto&tl=es', target: '_blank', rel: 'noopener noreferrer', textContent: 'Copiar y abrir', onclick: () => { copy(text, 'Texto copiado'); setTimeout(() => close(null), 300); } }))];
+    const source = pick('from', [['', 'Detectar idioma']]);
+    const state = h('p', { className: 'err', role: 'status' });
+    const out = h('div', { className: 'trtext trout', hidden: true, tabIndex: 0 });
+    const go = h('button', { className: 'btn primary', textContent: 'Traducir' });
+    const after = h('div', { className: 'acts', hidden: true });
+    const say = (t) => { state.textContent = t; };
+    go.onclick = async () => {
+      go.disabled = true; out.hidden = after.hidden = true; say('Preparando…');
+      try {
+        const from = source.value || await detect(text, say);
+        if (!from) return say('No reconozco el idioma. Elígelo en «De» y pulsa Traducir.');
+        if (from === target.value) return say(`Ya está en ${(LANGS[from] || from).toLowerCase()}. Elige otro idioma en «A».`);
+        const done = await translate(text, from, target.value, say);
+        if (done === null) return say('Chrome no sabe traducir entre esos dos idiomas.');
+        try { localStorage.setItem('traducir-a', target.value); } catch { /* solo esta vez */ }
+        say(source.value ? '' : `Del ${(LANGS[from] || from).toLowerCase()}`);
+        out.textContent = done; out.hidden = after.hidden = false;
+        after.replaceChildren(...[h('button', { className: 'btn', textContent: 'Copiar', onclick: () => copy(done, 'Traducción copiada') }),
+          swap && h('button', { className: 'btn', textContent: 'Sustituir', onclick: () => close({ how: 'swap', text: done }) }),
+          h('button', { className: 'btn', textContent: whole ? 'Poner al final' : 'Poner debajo', onclick: () => close({ how: 'below', text: done }) })].filter(Boolean));
+      } catch (e) {
+        if (e.name === 'NotAllowedError') say('El idioma ya está listo. Pulsa Traducir otra vez.');
+        else { console.error(e); say('No se ha podido traducir. Comprueba internet (hace falta la primera vez con cada idioma) y prueba otra vez.'); }
+      } finally { go.disabled = false; }
+    };
+    return [...head, h('div', { className: 'trlangs' }, h('label', {}, 'De', source), h('label', {}, 'A', target)), state, out, after,
+      h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Cerrar', onclick: () => close(null) }), go)];
+  });
+}
+
+// ---------- captura de pantalla ----------
+async function screenshot() {
+  let full;
+  try { full = await capture(); } catch (e) {
+    if (e.name !== 'NotAllowedError') console.error(e);
+    throw new store.AppError('No se ha hecho la captura. Si no la has cancelado tú, mira en Ajustes del Sistema → Privacidad y seguridad → Grabación de pantalla que Chrome tenga permiso.');
+  }
+  const area = await cropDialog(full);
+  if (!area) return null;
+  const blob = await new Promise((r) => cut(full, area).toBlob(r, 'image/png'));
+  const d = new Date(), two = (n) => String(n).padStart(2, '0');
+  return new File([blob], `Captura ${d.toLocaleDateString('sv')} ${two(d.getHours())}.${two(d.getMinutes())}.${two(d.getSeconds())}.png`, { type: 'image/png' });
+}
+// Se arrastra sobre la imagen para quedarse con un trozo; sin arrastrar, entra entera.
+function cropDialog(full) {
+  const all = { x: 0, y: 0, w: full.width, h: full.height };
+  return dialog((close) => {
+    let area = null, start = null;
+    const box = h('div', { className: 'cropbox' }), frame = h('div', { className: 'cropframe', hidden: true });
+    const ok = h('button', { className: 'btn primary', textContent: 'Usar entera', onclick: () => close(area || all) });
+    const again = h('button', { className: 'btn', textContent: 'Quitar recorte', hidden: true, onclick: () => set(null) });
+    const set = (a) => {
+      area = a; frame.hidden = again.hidden = !a; ok.textContent = a ? 'Usar el recorte' : 'Usar entera';
+      if (a) Object.assign(frame.style, { left: `${a.x / full.width * 100}%`, top: `${a.y / full.height * 100}%`, width: `${a.w / full.width * 100}%`, height: `${a.h / full.height * 100}%` });
+    };
+    const spot = (e) => {
+      const r = full.getBoundingClientRect(), k = (v, m) => Math.max(0, Math.min(1, v)) * m;
+      return { x: k((e.clientX - r.left) / r.width, full.width), y: k((e.clientY - r.top) / r.height, full.height) };
+    };
+    box.onpointerdown = (e) => { if (e.button) return; e.preventDefault(); box.setPointerCapture(e.pointerId); start = spot(e); set(null); };
+    box.onpointermove = (e) => {
+      if (!start) return;
+      const p = spot(e), a = { x: Math.min(p.x, start.x), y: Math.min(p.y, start.y), w: Math.abs(p.x - start.x), h: Math.abs(p.y - start.y) };
+      set(a.w > 8 && a.h > 8 ? a : null);
+    };
+    box.onpointerup = box.onpointercancel = () => { start = null; };
+    box.append(full, frame);
+    queueMicrotask(() => box.closest('dialog')?.classList.add('widebox'));
+    return [h('h2', { textContent: 'Captura de pantalla' }), h('p', { textContent: 'Arrastra sobre la imagen para quedarte solo con un trozo, o úsala entera.' }), box,
+      h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Cancelar', onclick: () => close(null) }), again, ok)];
+  });
+}
+
+async function turnPhoto(blob) {
+  try { return await turn(blob); } catch { throw new store.AppError('Este navegador no puede girar esta foto.'); }
+}
 async function shrink(file) {
   let bmp;
   try { bmp = await createImageBitmap(file); } catch { throw new store.AppError(`Este navegador no puede leer la foto «${file.name}». Prueba con JPG o PNG.`); }
@@ -512,6 +990,7 @@ async function shrink(file) {
 }
 
 async function flush() {
+  await saveCaption();
   const ed = editor;
   if (!ed) return;
   clearTimeout(ed.timer);
@@ -529,6 +1008,8 @@ async function flush() {
   if (!query) renderList();
 }
 async function leaveEditor() {
+  await saveCaption();
+  caption = null;
   if (!editor) return;
   await flush();
   const ed = editor;
@@ -544,7 +1025,7 @@ const addNote = act(async () => {
 });
 const newFolderIn = async (parentId) => {
   const id = await form({
-    title: parentId ? 'Nueva subcarpeta' : 'Nueva carpeta', text: parentId ? `Se crea dentro de «${title(store.view(parentId))}».` : '',
+    title: parentId ? 'Nueva subcarpeta' : 'Nueva carpeta', text: parentId ? `Se crea dentro de «${short(store.view(parentId))}».` : '',
     fields: [{ name: 'n', label: 'Nombre' }], ok: 'Crear', submit: ({ n }) => {
       if (!n.trim()) throw new store.AppError('Escribe un nombre.');
       return store.create({ type: 'folder', parentId, name: n.trim() });
@@ -569,14 +1050,16 @@ function pickFiles(accept, cb) {
   document.body.append(i);
   i.click();
 }
-function clearQuery() { query = ''; $('#q').value = ''; }
+function clearQuery() { query = ''; inside = false; $('#q').value = ''; clearHits(); }
 
 // ---------- opciones ----------
 function itemMenu(id) {
   const v = store.view(id);
   const folderish = v.type === 'folder';
   const nameLocked = v.locked && !v.isVault;
-  return menu(title(v), [
+  return menu(short(v), [
+    v.type === 'note' && !v.locked && ['folder', 'Convertir en carpeta', () => makeFolder(v)],
+    orderMode === 'mano' && !special && !query && shownIds().indexOf(id) > 0 && ['sort', 'Poner arriba del todo', async () => { await store.reorder([id, ...shownIds().filter((x) => x !== id)]); renderList(); }],
     folderish && !v.locked && ['folder', 'Crear una subcarpeta dentro', () => newFolderIn(id)],
     !nameLocked && ['move', 'Mover a otra carpeta', () => moveTo(v)],
     !v.locked && ['share', folderish ? 'Compartir carpeta con otra app' : 'Compartir con otra app', () => share(id)],
@@ -597,11 +1080,11 @@ function itemMenu(id) {
     }, true],
   ]);
 }
-const trashMenu = (v) => menu(title(v), [
+const trashMenu = (v) => menu(short(v), [
   ['undo', 'Restaurar', async () => { await store.restore(v.id); toast('Restaurado'); renderList(); }],
   ['trash', 'Eliminar para siempre', async () => {
     const n = store.descendants(v.id).length;
-    if (await form({ title: `¿Eliminar «${title(v)}» para siempre?`, text: `${n ? `También se elimina lo que contiene (${plural(n)}). ` : ''}No se puede deshacer.`, ok: 'Eliminar', danger: true })) { await store.purge(v.id); renderList(); }
+    if (await form({ title: `¿Eliminar «${short(v)}» para siempre?`, text: `${n ? `También se elimina lo que contiene (${plural(n)}). ` : ''}No se puede deshacer.`, ok: 'Eliminar', danger: true })) { await store.purge(v.id); renderList(); }
   }, true],
 ]);
 
@@ -612,6 +1095,20 @@ async function rename(v) {
     return store.rename(v.id, n.trim());
   } });
   if (ok) await route();
+}
+async function makeFolder(v, then) {
+  await flush();
+  const locked = v.locked;
+  return form({
+    title: `Convertir «${short(v)}» en carpeta`,
+    text: `Se crea la carpeta «${short(v)}» y la nota se queda dentro, sin perder nada.${v.isVault ? ' La carpeta tendrá la misma contraseña que la nota.' : ''}`,
+    fields: locked ? [{ name: 'p', label: 'Contraseña', type: 'password' }] : [], ok: then ? 'Convertir y mover' : 'Convertir',
+    submit: async ({ p }) => {
+      if (store.isLocked(v.id)) { await store.unlock(v.id, p); touch(); }
+      const id = await folderFrom(v.id);
+      if (then) await then(id); else { toast('Ya es una carpeta'); goFolder(id); }
+    },
+  });
 }
 // Enseña todas las carpetas: la que no sirve sale apagada y dice por qué.
 async function moveTo(v) {
@@ -624,27 +1121,52 @@ async function moveTo(v) {
     if (r.type !== 'folder' || store.inTrash(r.id)) continue;
     const f = store.view(r.id);
     if (f.locked && !f.isVault) continue; // dentro de una cerrada: ni el nombre se puede leer
-    const path = store.ancestors(r.id).slice(0, -1).map((a) => title(store.view(a.id))).join(' › ');
+    const path = store.ancestors(r.id).slice(0, -1).map((a) => short(store.view(a.id))).join(' › ');
     const no = r.id === v.id ? 'Es la que estás moviendo' : inside.has(r.id) ? 'Está dentro de lo que mueves'
       : r.id === v.parentId ? 'Ya está aquí' : ownPw && f.vault ? 'No se puede: lo que mueves ya lleva su propia contraseña' : '';
-    rows.push({ id: r.id, f, name: title(f), path, no, near: rootOf(r.id) === rootOf(v.id) });
+    rows.push({ id: r.id, f, name: short(f), path, no, parent: r.parentId, near: rootOf(r.id) === rootOf(v.id) });
   }
   // primero las carpetas de fuera, que suelen ser el destino
   rows.sort((a, b) => !!a.no - !!b.no || a.near - b.near || !!a.path - !!b.path || `${a.path} ${a.name}`.localeCompare(`${b.path} ${b.name}`, 'es'));
+  // notas sueltas del panel principal: a menudo se creó una nota queriendo una carpeta
+  const loose = store.children(null).filter((n) => n.type === 'note' && n.id !== v.id && !(ownPw && n.isVault)).sort((a, b) => b.updated - a.updated);
   const pick = await dialog((close) => {
-    const item = (r) => h('button', { className: 'dest', disabled: !!r.no, onclick: () => close({ to: r.id }) },
-      icon('folder'), h('span', { className: 't' }, h('b', { textContent: r.name }),
-        h('small', { textContent: [r.no, r.path && `Dentro de ${r.path}`, r.f?.isVault && (r.f.locked ? 'Pide contraseña' : 'Con contraseña')].filter(Boolean).join(' · ') })),
-      r.f?.isVault && h('span', { className: 'pad' + (r.f.locked ? '' : ' off') }, icon(r.f.locked ? 'lock' : 'open')));
+    const noteItem = (n) => h('button', { className: 'dest', onclick: () => close({ note: n }) },
+      icon('note'), h('span', { className: 't' }, h('b', { textContent: short(n) }), h('small', { textContent: 'Es una nota. Púlsala para hacerla carpeta' })),
+      n.isVault && h('span', { className: 'pad' + (n.locked ? '' : ' off') }, icon(n.locked ? 'lock' : 'open')));
+    const looseBox = h('div', { hidden: loose.length > 4 }, loose.map(noteItem));
+    const item = (r) => {
+      const kids = r.id ? rows.filter((k) => k.parent === r.id) : [];
+      const note = [r.no, r.out && 'Se queda suelta en el panel principal', !r.no && r.f?.locked && 'Pide contraseña'].filter(Boolean).join(' · ');
+      const go = h('button', { className: 'dest', disabled: !!r.no, onclick: () => close({ to: r.id }) },
+        icon(r.out ? 'undo' : 'folder'), h('span', { className: 't' }, h('b', { textContent: r.name }), note && h('small', { textContent: note })),
+        r.f?.isVault && h('span', { className: 'pad' + (r.f.locked ? '' : ' off') }, icon(r.f.locked ? 'lock' : 'open')));
+      if (!kids.length) return go;
+      // las de dentro no se ven hasta que se piden
+      const inner = h('div', { className: 'kids', hidden: true });
+      const label = () => `${inner.hidden ? 'Ver' : 'Ocultar'} ${kids.length === 1 ? 'la de dentro' : `las ${kids.length} de dentro`}`;
+      const more = h('button', { className: 'btn small', textContent: label(), 'aria-expanded': 'false', onclick: () => {
+        if (!inner.childElementCount) inner.append(...kids.map(item));
+        inner.hidden = !inner.hidden;
+        more.textContent = label(); more.setAttribute('aria-expanded', String(!inner.hidden));
+      } });
+      return h('div', {}, h('div', { className: 'destrow' }, go, more), inner);
+    };
     return [
-      h('h2', { textContent: `Mover «${title(v)}»` }),
-      h('p', { textContent: 'Pulsa la carpeta donde quieres ponerlo. Aquí solo salen carpetas, no notas.' }),
+      h('h2', { textContent: `Mover «${short(v)}»` }),
+      h('p', { textContent: 'Pulsa la carpeta donde quieres ponerlo.' }),
       h('button', { className: 'btn', onclick: () => close({ make: true }) }, icon('folder'), 'Crear una carpeta nueva'),
-      h('div', { className: 'dests' }, rows.map(item), v.parentId && item({ id: null, name: 'Todas (sin carpeta)', path: '', no: '' })),
+      h('div', { className: 'dests' }, rows.filter((k) => !k.parent).map(item), v.parentId && item({ id: null, name: 'Sacar de las carpetas', path: '', no: '', out: true }),
+        loose.length > 4 && h('button', { className: 'btn small', textContent: `¿No sale? Ver ${loose.length} notas sueltas`, onclick: (e) => { looseBox.hidden = false; e.currentTarget.remove(); } }),
+        loose.length && looseBox),
       h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Cancelar', onclick: () => close(null) })),
     ];
   });
   if (!pick) return;
+  if (pick.note) {
+    if (await makeFolder(pick.note, (id) => moveAll(v.id, id))) { toast(`Movido a «${short(pick.note)}»`); await route(); }
+    return;
+  }
   let { to } = pick;
   if (pick.make) {
     to = await form({ title: 'Carpeta nueva', fields: [{ name: 'n', label: 'Nombre' }], ok: 'Crear y mover', submit: ({ n }) => {
@@ -654,26 +1176,26 @@ async function moveTo(v) {
     if (!to) return;
     renderList();
   }
-  const where = to ? title(store.view(to)) : 'Todas';
+  const where = to ? short(store.view(to)) : 'Panel principal';
   if (to && store.isLocked(to)) {
     if (!await form({
       title: `Abrir «${where}»`, text: 'Escribe la contraseña de esa carpeta para poder guardar dentro.',
       fields: [{ name: 'p', label: 'Contraseña', type: 'password' }], ok: 'Abrir y mover',
-      submit: async ({ p }) => { await store.unlock(to, p); touch(); await store.move(v.id, to); },
+      submit: async ({ p }) => { await store.unlock(to, p); touch(); await moveAll(v.id, to); },
     })) return;
   } else {
     if (v.vault && !v.isVault && !(to && store.vaultOf(to)) && !await form({
       title: '¿Quitarle la protección?', text: `«${where}» no tiene contraseña. Si lo mueves ahí, dejará de estar encriptado.`, ok: 'Mover sin contraseña', danger: true,
     })) return;
-    await store.move(v.id, to);
+    await moveAll(v.id, to);
   }
   toast(`Movido a «${where}»`);
   await route();
 }
 
 const newPwFields = [
-  { name: 'p1', label: 'Contraseña nueva (mínimo 8 caracteres)', type: 'password', autocomplete: 'new-password' },
-  { name: 'p2', label: 'Repítela', type: 'password', autocomplete: 'new-password' },
+  { name: 'p1', label: 'Contraseña nueva (mínimo 8 caracteres)', type: 'password' },
+  { name: 'p2', label: 'Repítela', type: 'password' },
 ];
 const checkPw = ({ p1, p2 }) => {
   if (p1.length < 8) throw new store.AppError('Usa al menos 8 caracteres.');
@@ -681,16 +1203,19 @@ const checkPw = ({ p1, p2 }) => {
 };
 async function protect(v) {
   await flush();
+  const files = await filesOf(v.id);
+  let target = files.length ? null : v.id; // con archivos, se protege una carpeta que lo lleva todo
   const ok = await form({
-    title: `Proteger «${title(v)}»`,
-    text: `${v.type === 'folder' ? 'Se encriptará todo lo que contiene, incluidos los nombres.' : 'Se encriptará el contenido.'} El nombre «${title(v)}» seguirá a la vista.`,
+    title: `Proteger «${short(v)}»`,
+    text: `${files.length ? `La nota y ${files.length === 1 ? 'su archivo' : `sus ${files.length} archivos`} pasarán juntos a una carpeta con contraseña.` : v.type === 'folder' ? 'Se encriptará todo lo que contiene, incluidos los nombres.' : 'Se encriptará el contenido.'} ${title(v).length > 40 ? `Ojo: el título es muy largo y se seguirá viendo entero (${title(v).length} letras). Si lleva claves, cancela y mueve la nota a una carpeta protegida: ahí se encripta también el título.` : `El nombre «${short(v)}» seguirá a la vista.`}`,
     fields: [...newPwFields, { name: 'c', label: 'Entiendo que si la olvido nadie podrá recuperar el contenido', type: 'checkbox' }],
     ok: 'Proteger',
     submit: async (f) => {
       checkPw(f);
       // sin título, la primera línea dejaría de verse: se queda como nombre
       if (!v.name) await store.rename(v.id, title(v));
-      await store.protect(v.id, f.p1);
+      target ??= await folderFrom(v.id);
+      await store.protect(target, f.p1);
     },
   });
   if (ok) { touch(); toast('Protegido. Se bloquea solo a los 5 minutos sin usarlo.'); await route(); }
@@ -702,7 +1227,7 @@ async function changePw(v) {
 }
 async function unprotect(v) {
   await flush();
-  if (await form({ title: `¿Quitar la protección de «${title(v)}»?`, text: 'El contenido se guardará sin encriptar y se abrirá sin contraseña.', ok: 'Quitar protección', danger: true, submit: () => store.unprotect(v.id) })) { toast('Protección quitada'); await route(); }
+  if (await form({ title: `¿Quitar la protección de «${short(v)}»?`, text: 'El contenido se guardará sin encriptar y se abrirá sin contraseña.', ok: 'Quitar protección', danger: true, submit: () => store.unprotect(v.id) })) { toast('Protección quitada'); await route(); }
 }
 async function toNote(v) {
   const problems = [];
@@ -719,7 +1244,7 @@ async function toImg(bytes, name, mime) {
 }
 const importMenu = () => dialog((close) => [
   h('h2', { textContent: 'Importar notas' }),
-  h('p', { textContent: `Se guardan en ${folder ? `«${title(store.view(folder))}»${store.vaultOf(folder) ? ', protegida con contraseña' : ', que no tiene contraseña'}` : 'una carpeta nueva sin contraseña'}. ${folder && store.vaultOf(folder) ? '' : 'Si llevan claves, entra antes en una carpeta protegida. '}Los originales no se tocan.` }),
+  h('p', { textContent: `Se guardan en ${folder ? `«${short(store.view(folder))}»${store.vaultOf(folder) ? ', protegida con contraseña' : ', que no tiene contraseña'}` : 'una carpeta nueva sin contraseña'}. ${folder && store.vaultOf(folder) ? '' : 'Si llevan claves, entra antes en una carpeta protegida. '}Los originales no se tocan.` }),
   h('dl', { className: 'how' }, [
     ['Google Drive', 'Elige los archivos desde Drive en la ventana que se abre. Un documento de Google hay que descargarlo antes como Word (.docx).'],
     ['Google Keep', 'En takeout.google.com descarga solo Keep y elige aquí el ZIP.'],
@@ -770,6 +1295,7 @@ const importFiles = act(async (files) => {
 let lastTouch = Date.now();
 const touch = () => { lastTouch = Date.now(); };
 async function lockVaults(ids) {
+  await saveCaption();
   if (editor && ids.includes(store.vaultOf(editor.id))) { await flush(); editor = null; }
   for (const id of ids) await store.lock(id);
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
@@ -788,11 +1314,12 @@ const pdfFile = async (name, sections) => new File([await makePdf(name, sections
 const isText = (v) => /^text\/(plain|markdown|csv)/.test(v.mime) || /\.(txt|md|csv|log)$/i.test(v.name);
 
 // Lo que cabe en un PDF (notas, fotos y textos) o null si no se puede convertir.
+const about = (v) => v.type === 'file' && v.snippet ? textToHtml(v.snippet) : '';
 async function pdfSection(v, where) {
   const body = await store.read(v.id);
   if (v.type === 'note') return { title: title(v), where, html: body };
-  if (v.mime.startsWith('image/')) { const img = await toImg(body, v.name, v.mime); return img && { title: v.name, where, html: img }; }
-  if (isText(v) && body.byteLength < 2e6) return { title: v.name, where, html: textToHtml(new TextDecoder().decode(body)) };
+  if (v.mime.startsWith('image/')) { const img = await toImg(body, v.name, v.mime); return img && { title: v.name, where, html: img + about(v) }; }
+  if (isText(v) && body.byteLength < 2e6) return { title: v.name, where, html: about(v) + textToHtml(new TextDecoder().decode(body)) };
   return null;
 }
 const original = async (v) => new File([await store.read(v.id)], safeName(v.name), { type: v.mime });
@@ -812,20 +1339,22 @@ async function share(id) {
   }
   if (v.type === 'file') {
     const file = await original(v);
-    if (!v.mime.startsWith('image/') && !isText(v)) return deliver([file], [warn]);
+    if (!v.mime.startsWith('image/') && !isText(v)) return deliver([file], [warn, v.snippet && 'Lo que has escrito sobre el archivo no se envía.']);
     return menu('¿En qué formato?', [
       ['file', 'PDF', async () => {
         const s = await pdfSection(v);
         if (!s) throw new store.AppError('Este navegador no puede leer esa foto para pasarla a PDF. Comparte el original.');
         return deliver([await pdfFile(v.name.replace(/\.[^.]+$/, ''), [s])], [warn]);
       }],
-      ['photo', 'Archivo original', () => deliver([file], [warn])],
+      ['photo', v.snippet ? 'Archivo original, sin lo que has escrito' : 'Archivo original', () => deliver([file], [warn])],
     ]);
   }
   const body = await store.read(id);
+  const files = (await filesOf(id)).map((f) => store.view(f));
   const make = (k) => { const f = noteFile(v, body, k); return new File([f.data], f.name, { type: f.type }); };
   return menu('¿En qué formato?', [
     ['file', 'PDF', async () => deliver([await pdfFile(title(v), [{ title: title(v), html: body }])], [warn])],
+    files.length && ['clip', files.length === 1 ? 'PDF y su archivo' : `PDF y sus ${files.length} archivos`, async () => deliver([await pdfFile(title(v), [{ title: title(v), html: body }]), ...await Promise.all(files.map(original))], [warn])],
     ['note', 'Página web (HTML)', () => deliver([make('html')], [warn])],
     ['list', 'Solo texto (TXT)', () => deliver([make('txt')], [warn])],
   ]);
@@ -841,7 +1370,10 @@ async function collect(id, word = false) {
       if (v.locked) { skipped++; continue; }
       if (v.type === 'folder') { await walk(v.id, [where, title(v)].filter(Boolean).join(' › ')); continue; }
       const s = await pdfSection(v, where) || (word && await wordSection(v, where));
-      if (s) sections.push(s); else extra.push(v);
+      if (s) sections.push(s); else {
+        extra.push(v);
+        if (about(v)) sections.push({ title: v.name, where, html: about(v) });
+      }
     }
   };
   await walk(id, '');
@@ -849,7 +1381,7 @@ async function collect(id, word = false) {
 }
 async function wordSection(v, where) {
   if (!/\.docx$/i.test(v.name)) return null;
-  try { return { title: v.name.replace(/\.docx$/i, ''), where, html: await docxToHtml(await store.read(v.id), toImg) }; } catch { return null; }
+  try { return { title: v.name.replace(/\.docx$/i, ''), where, html: about(v) + await docxToHtml(await store.read(v.id), toImg) }; } catch { return null; }
 }
 
 // Un PDF con notas, fotos y textos. Lo que no se puede convertir va al lado, tal cual.
@@ -908,10 +1440,41 @@ async function folderZip(root) {
       const body = await store.read(v.id);
       const f = v.type === 'note' ? noteFile(v, body) : { name: safeName(v.name), data: body };
       entries.push({ path: prefix + unique(f.name), data: typeof f.data === 'string' ? new TextEncoder().encode(f.data) : new Uint8Array(f.data), date: v.updated });
+      if (about(v)) entries.push({ path: prefix + unique(f.name + '.txt'), data: new TextEncoder().encode(v.snippet), date: v.updated });
     }
   };
   await walk(root, safeName(title(store.view(root))) + '/');
   return { blob: zip(entries), skipped };
+}
+
+// ---------- correo ----------
+// La app solo prepara el correo: el destinatario y el envío los pone la persona.
+const openLink = (href, blank) => h('a', { href, target: blank ? '_blank' : null, rel: 'noopener noreferrer' }).click();
+async function mailNote(id) {
+  await flush();
+  const v = store.view(id), body = await store.read(id), name = title(v);
+  const text = toText(body, { links: true }).replace(/\[foto\]/g, '').trim();
+  const photos = /<img/i.test(body);
+  if (!text && !photos && !v.name) throw new store.AppError('La nota está vacía.');
+  const copy = async () => {
+    const plain = new Blob([text], { type: 'text/plain' }), rich = new Blob([clean(body)], { type: 'text/html' });
+    try { await navigator.clipboard.write([new ClipboardItem({ 'text/plain': plain, 'text/html': rich })]); } catch { await navigator.clipboard.writeText(text); }
+  };
+  await menu(`Enviar por correo${v.vault ? '. Ojo: saldrá sin encriptar' : ''}`, [
+    ['send', photos ? 'Con mi app de correo, solo el texto' : 'Con mi app de correo', async () => {
+      const link = `mailto:?subject=${encodeURIComponent(name)}&body=${encodeURIComponent(text.replace(/\n/g, '\r\n'))}`;
+      if (link.length < 12000) return openLink(link);
+      await copy(); // demasiado larga para pasarla entera al correo
+      openLink(`mailto:?subject=${encodeURIComponent(name)}`);
+      toast('La nota es larga: la he copiado. Pégala en el correo.');
+    }],
+    ['chat', 'Con Gmail: copio la nota y la pegas', async () => {
+      const done = copy();
+      openLink('https://mail.google.com/mail/?view=cm&fs=1', true);
+      await done.then(() => toast('Nota copiada. Pégala en el correo.'), () => toast('No se ha podido copiar. Copia el texto a mano.'));
+    }],
+    ['file', photos ? 'En PDF, con sus fotos' : 'En PDF', async () => deliver([await pdfFile(name, [{ title: name, html: body }])], ['Pulsa «Compartir» y elige tu correo, o «Guardar» y adjúntalo tú.'])],
+  ]);
 }
 
 // ---------- imprimir ----------
@@ -925,7 +1488,7 @@ async function printItem(id) {
     const { sections, extra, skipped } = await collect(id, true);
     if (!sections.length) throw new store.AppError(extra.length ? 'Aquí solo hay archivos que se imprimen de uno en uno: ábrelos y pulsa Imprimir.' : skipped ? 'Todo lo que contiene está bloqueado.' : 'La carpeta está vacía.');
     const notes = [extra.length && `Estos no entran, imprímelos aparte: ${extra.map((x) => x.name).join(', ')}.`, skippedText(skipped)].filter(Boolean);
-    if (notes.length && !await form({ title: `Imprimir «${title(v)}»`, text: notes.join('\n'), ok: 'Imprimir' })) return;
+    if (notes.length && !await form({ title: `Imprimir «${short(v)}»`, text: notes.join('\n'), ok: 'Imprimir' })) return;
     return printSections(title(v), sections);
   }
   if (isPdf(v)) return printPdf(v);
@@ -981,7 +1544,7 @@ async function askClaude(id) {
   const text = `${title(v)}\n\n${toText(await store.read(id), { links: true })}`;
   await dialog((close) => [
     h('h2', { textContent: 'Preguntar a Claude' }),
-    h('p', { textContent: `Se copia el texto de «${title(v)}» y se abre Claude. Pégalo allí y escribe tu pregunta. Las fotos no se copian.${v.vault ? '\nOjo: esta nota está protegida y el texto copiado va sin encriptar.' : ''}` }),
+    h('p', { textContent: `Se copia el texto de «${short(v)}» y se abre Claude. Pégalo allí y escribe tu pregunta. Las fotos y los archivos no se copian.${v.vault ? '\nOjo: esta nota está protegida y el texto copiado va sin encriptar.' : ''}` }),
     h('div', { className: 'acts' },
       h('button', { className: 'btn', textContent: 'Cancelar', onclick: () => close() }),
       h('a', { className: 'btn primary', href: 'https://claude.ai/new', target: '_blank', rel: 'noopener noreferrer', textContent: 'Copiar y abrir Claude', onclick: () => {
@@ -1013,6 +1576,7 @@ async function install() {
 const mainMenu = () => menu('Notas', [
   !installed() && ['down', 'Instalar como app, con su icono', install],
   !special && !(folder && store.isLocked(folder)) && ['up', 'Importar notas de otras apps', importMenu],
+  canCapture() && !special && !(folder && store.isLocked(folder)) && ['shot', 'Captura de pantalla', async () => { const f = await screenshot(); if (f) await addFiles([f]); }],
   ['down', 'Hacer copia de seguridad', async () => {
     await flush();
     const f = new File([await store.exportBackup()], `Copia Notas ${new Date().toLocaleDateString('sv')}.json`, { type: 'application/json' });
@@ -1024,11 +1588,15 @@ const mainMenu = () => menu('Notas', [
     toast(`Restaurado: ${plural(count)}, en una carpeta nueva`);
     goFolder(id);
   }))],
+  ['cal', 'Calendario', () => go('#/cal')],
   [MODES[theme.get()][0], 'Modo día o noche', themeMenu],
   ['trash', 'Papelera', () => go('#/trash')],
 ]);
 
 // ---------- arranque ----------
+calendar.init({ h, icon, dialog, menu, toast, leave: () => goFolder(null), open: () => go('#/cal'),
+  pdf: act(async (name, days) => deliver([await pdfFile(name, [{ title: name, html: days.map((d) => `<h2>${textToHtml(d.day).slice(3, -4)}</h2>${textToHtml(d.lines.join('\n'))}`).join('') || '<p>Sin citas</p>' }])],
+    ['Este dispositivo no ha abierto la impresión. Guarda o comparte este PDF e imprímelo desde ahí.'])) });
 $('#more').append(icon('dots'));
 $('#claude').append(icon('chat'), h('span', { textContent: 'Claude' }));
 $('#addnote').append(icon('plus'), 'Nota');
@@ -1041,7 +1609,12 @@ $('#addnote').onclick = addNote;
 $('#addfolder').onclick = addFolder;
 $('#addfile').onclick = () => pickFiles('', addFiles);
 let qTimer;
-$('#q').oninput = (e) => { query = e.target.value.trim(); clearTimeout(qTimer); qTimer = setTimeout(renderList, 200); };
+$('#q').oninput = (e) => { query = e.target.value.trim(); clearTimeout(qTimer); qTimer = setTimeout(() => { hitsOff = ''; hitNow = 0; inside = false; if (!query) clearHits(); renderList(); }, 200); };
+$('#q').onkeydown = (e) => { // Intro: busca también en lo protegido
+  if (e.key !== 'Enter' || e.isComposing || !query) return;
+  e.preventDefault();
+  if (closedVaults().length) act(searchClosed)();
+};
 const list = $('#list');
 addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); list.classList.add('drop'); } });
 addEventListener('dragleave', (e) => { if (!e.relatedTarget) list.classList.remove('drop'); });
@@ -1056,7 +1629,7 @@ addEventListener('keydown', (e) => {
   if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p' && current && !store.isLocked(current)) { e.preventDefault(); act(printItem)(current); }
 });
 addEventListener('hashchange', route);
-addEventListener('beforeunload', (e) => { if (editor?.dirty) { flush().catch(() => {}); e.preventDefault(); } });
+addEventListener('beforeunload', (e) => { if (editor?.dirty || caption?.dirty) { flush().catch(() => {}); e.preventDefault(); } });
 document.addEventListener('visibilitychange', () => { if (document.hidden) flush().catch(fail); else checkIdle(); });
 setInterval(checkIdle, 15000);
 
@@ -1064,6 +1637,7 @@ async function start() {
   await store.open();
   navigator.storage?.persist?.();
   await route();
+  try { localStorage.removeItem('mensajes-leidos'); } catch { /* nada que quitar */ }
 }
 // Una sola ventana a la vez: dos editando lo mismo podrían pisarse.
 const waiting = setTimeout(() => {

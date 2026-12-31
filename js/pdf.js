@@ -82,7 +82,7 @@ async function layout({ title, where, html }) {
         if (!bg) { const b = rgba(s.backgroundColor); if (b.a > 0) bg = b.c; }
         under ||= s.textDecorationLine.includes('underline');
         strike ||= s.textDecorationLine.includes('line-through');
-        if (e.tagName === 'A') href = e.getAttribute('href') || '';
+        if (e.tagName === 'A') href = (e.getAttribute('href') || '').replace(/^#.*/, '');
       }
       const size = parseFloat(cs.fontSize), bold = +cs.fontWeight >= 600, italic = cs.fontStyle !== 'normal';
       mx.font = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}${size}px Helvetica,Arial,sans-serif`;

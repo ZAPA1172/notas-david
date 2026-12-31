@@ -12,6 +12,10 @@ const OWN = {
   'background-color': new Set(Object.values(MARK_COLORS).map(rgb)),
 };
 
+// Color de letra del tema (día y noche). Chrome lo deja fijo a veces al insertar, y con el otro tema no se leería.
+const INK = new Set(['#181c24', '#eceef2'].map(rgb));
+export const isInk = (color) => INK.has(color);
+
 // paste: además descarta los colores ajenos, que harían ilegible la nota.
 export function clean(html, { paste = false } = {}) {
   const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -27,13 +31,14 @@ export function clean(html, { paste = false } = {}) {
       for (const p of STYLES) {
         const v = n.style?.getPropertyValue(p);
         if (!v || /url|var|expression/i.test(v)) continue;
+        if (p === 'color' && isInk(v)) continue;
         if (paste && OWN[p] && !OWN[p].has(v)) continue;
         el.style.setProperty(p, v);
       }
       if (tag === 'FONT' && !paste && /^#[0-9a-f]{6}$/i.test(n.getAttribute('color') || '')) el.setAttribute('color', n.getAttribute('color'));
       if (tag === 'A') {
         const href = n.getAttribute('href') || '';
-        if (/^(https?:|mailto:|tel:)/i.test(href)) { el.setAttribute('href', href); if (/^http/i.test(href)) { el.rel = 'noopener noreferrer'; el.target = '_blank'; } }
+        if (/^(https?:|mailto:|tel:)/i.test(href) || /^#\/a\/[\w-]+$/.test(href)) { el.setAttribute('href', href); if (/^http/i.test(href)) { el.rel = 'noopener noreferrer'; el.target = '_blank'; } }
       }
       if (tag === 'IMG') {
         const src = n.getAttribute('src') || '';
@@ -68,7 +73,7 @@ export function toText(html, { links = false } = {}) {
         if (c.tagName === 'LI') out += '- ';
         walk(c);
         const href = links && c.tagName === 'A' && c.getAttribute('href')?.replace(/^(mailto|tel):/, '');
-        if (href && !c.textContent.includes(href)) out += ` (${href})`;
+        if (href && !href.startsWith('#') && !c.textContent.includes(href)) out += ` (${href})`;
         if (block) nl();
       }
     }
@@ -85,5 +90,5 @@ export const toDocument = (title, html) => `<!DOCTYPE html>
 <title>${esc(title)}</title>
 <style>body{max-width:42rem;margin:2rem auto;padding:0 1rem;font:17px/1.55 system-ui,sans-serif;color:#17191c}img{max-width:100%;height:auto}</style>
 </head><body><h1>${esc(title)}</h1>
-${clean(html)}
+${clean(html).replace(/ href="#[^"]*"/g, '')}
 </body></html>`;
