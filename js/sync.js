@@ -4,7 +4,7 @@
 // de Drive. Cada cambio sube una versión nueva, que dice a cuáles sustituye; nada se pisa.
 //   v1.<elemento>.<tipo>.<versión>.<anteriores>   ficha y contenido pequeño (JSON)
 //   c1.<elemento>.<huella>                        contenido grande
-//   b1.<aparato>                                  «estoy subiendo, espera»
+//   b1.<aparato>.<desde>                          «estoy subiendo, espera»; se renueva cada 30 s
 // Reglas: que algo falte nunca significa borrarlo (los borrados se dicen con tipo x); si dos
 // aparatos cambian lo mismo a la vez, queda lo último y lo otro se guarda como copia; lo
 // protegido viaja encriptado, con su clave envuelta en la contraseña.
@@ -14,7 +14,8 @@ export const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
 const API = 'https://www.googleapis.com/drive/v3/files';
 const UP = 'https://www.googleapis.com/upload/drive/v3/files';
 const INLINE = 48 * 1024, SMALL = 4 * 1024 * 1024;
-const BUSY = 10 * 60000;   // una señal de «subiendo» más vieja es de un aparato que se cortó
+const BUSY = 2 * 60000;    // una señal de «subiendo» que no se renueva en este tiempo es de un aparato que se cerró
+const BEAT = 30000;
 const OLD = 10 * 60000;    // margen antes de volver a subir lo que falta en Drive
 const KEEP = 60, PAST = 100;
 const MARK = ' (otra versión)';
@@ -88,14 +89,17 @@ const uniq = (list, n) => [...new Set(list)].slice(0, n);
 
 // ---------- Drive ----------
 const wait = (t) => new Promise((r) => setTimeout(r, t));
-async function ask(url, init = {}, tries = 4) {
+// Ninguna petición puede quedarse colgada para siempre: bloquearía todas las siguientes.
+const limit = (bytes = 0) => 30000 + bytes / 20; // 20 KB por segundo como poco
+const sizes = new Map();
+async function ask(url, init = {}, tries = 4, ms = limit()) {
   for (let i = 1; ; i++) {
     const t = ui.token();
     if (!t) throw new NoToken();
     let r;
     try {
-      r = await fetch(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${t}` }, cache: 'no-store', referrerPolicy: 'no-referrer' });
-    } catch (e) { if (i >= 2) throw e; await wait(800); continue; }
+      r = await fetch(url, { ...init, headers: { ...init.headers, Authorization: `Bearer ${t}` }, cache: 'no-store', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout?.(ms) });
+    } catch (e) { if (i >= 2 || e.name === 'TimeoutError') throw e; await wait(800); continue; }
     if (r.ok) return r;
     if (r.status === 401) { ui.badToken(t); throw new NoToken(); }
     const e = await r.json().catch(() => ({}));
@@ -108,18 +112,20 @@ async function list() {
   const files = [];
   let page = '';
   do {
-    const p = new URLSearchParams({ spaces: 'appDataFolder', pageSize: '1000', fields: 'nextPageToken,files(id,name,createdTime)' });
+    const p = new URLSearchParams({ spaces: 'appDataFolder', pageSize: '1000', fields: 'nextPageToken,files(id,name,createdTime,size)' });
     if (page) p.set('pageToken', page);
     const r = await (await ask(`${API}?${p}`)).json();
     files.push(...(r.files || []));
     page = r.nextPageToken || '';
   } while (page);
   const out = { versions: new Map(), blobs: new Map(), busy: [] };
+  sizes.clear();
   for (const f of files) {
+    sizes.set(f.id, Number(f.size) || 0);
     const [kind, id, type, rev, anc] = f.name.split('.');
     if (kind === 'v1' && rev) { if (!out.versions.has(id)) out.versions.set(id, []); out.versions.get(id).push({ file: f.id, id, type, rev, anc: anc ? anc.split('_') : [] }); }
     else if (kind === 'c1') out.blobs.set(f.name, f.id);
-    else if (kind === 'b1') out.busy.push({ file: f.id, device: id, at: Date.parse(f.createdTime) || 0 });
+    else if (kind === 'b1') out.busy.push({ file: f.id, device: id, at: Number(type) || Date.parse(f.createdTime) || 0, made: Date.parse(f.createdTime) || 0 });
   }
   return out;
 }
@@ -128,15 +134,15 @@ async function upload(name, bytes, type = 'application/json') {
   if (bytes.byteLength <= SMALL) {
     const edge = 'notas' + newRev();
     const body = new Blob([`--${edge}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${edge}\r\nContent-Type: ${type}\r\n\r\n`, bytes, `\r\n--${edge}--`]);
-    return (await (await ask(`${UP}?uploadType=multipart&fields=id,createdTime`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${edge}` }, body })).json());
+    return (await (await ask(`${UP}?uploadType=multipart&fields=id,createdTime`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${edge}` }, body }, 4, limit(bytes.byteLength))).json());
   }
   const r = await ask(`${UP}?uploadType=resumable&fields=id,createdTime`, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': type }, body: meta });
   const to = r.headers.get('Location');
   if (!to?.startsWith(UP + '?')) throw new DriveError(0, 'upload');
-  return (await ask(to, { method: 'PUT', headers: { 'Content-Type': type }, body: new Blob([bytes]) })).json();
+  return (await ask(to, { method: 'PUT', headers: { 'Content-Type': type }, body: new Blob([bytes]) }, 4, limit(bytes.byteLength))).json();
 }
 const download = async (file) => {
-  try { return await (await ask(`${API}/${encodeURIComponent(file)}?alt=media`)).arrayBuffer(); }
+  try { return await (await ask(`${API}/${encodeURIComponent(file)}?alt=media`, {}, 4, limit(sizes.get(file)))).arrayBuffer(); }
   catch (e) { if (e.status === 404) throw new Later(); throw e; } // la han sustituido mientras tanto
 };
 const remove = async (file) => { try { await ask(`${API}/${encodeURIComponent(file)}`, { method: 'DELETE' }); } catch (e) { if (e.status !== 404) throw e; } };
@@ -317,18 +323,33 @@ async function push(ids, remote, keepMark) {
 const device = () => { let d = get('aparato'); if (!d) set('aparato', d = newRev()); return d; };
 let running = null, timer = 0, again = false;
 
+// Una señal cuenta mientras se renueve. Se mide con el reloj de este aparato desde que la ve por primera vez.
+const seen = new Map();
+function alive(b) {
+  if (!seen.has(b.file)) seen.set(b.file, Date.now());
+  return Date.now() - seen.get(b.file) < BUSY && Date.now() - b.made < 5 * BUSY;
+}
+
 async function round() {
   const me = device();
   let mark = null, settled = false;
-  const newMark = async () => { const old = mark, f = await upload(`b1.${me}`, new TextEncoder().encode('{}')); mark = { file: f.id, at: Date.parse(f.createdTime) || Date.now(), made: Date.now() }; if (old) await remove(old.file); };
+  const newMark = async () => {
+    const old = mark, f = await upload(['b1', me, old?.at].filter(Boolean).join('.'), new TextEncoder().encode('{}'));
+    const made = Date.parse(f.createdTime) || Date.now();
+    mark = { file: f.id, at: old?.at ?? made, renewed: Date.now() };
+    if (old) await remove(old.file);
+  };
   let renewing = null;
-  const keepMark = async () => { if (Date.now() - mark.made > BUSY / 3) await (renewing ??= newMark().finally(() => { renewing = null; })); };
+  const beat = () => (renewing ??= newMark().finally(() => { renewing = null; }));
+  // si el aparato ha estado dormido y la señal ha caducado, otro puede haber empezado: se vuelve a mirar
+  const keepMark = async () => { if (Date.now() - mark.renewed > BUSY * 0.8) throw new Later(); if (Date.now() - mark.renewed > BEAT) await beat(); };
+  const beating = setInterval(() => { if (mark && Date.now() - mark.renewed < BUSY * 0.8) beat().catch(() => {}); }, BEAT);
   try {
     for (let i = 0; i < 8; i++) {
       await ui.flush();
       const remote = await list();
       for (const b of remote.busy) if (b.device === me && b.file !== mark?.file) await remove(b.file);
-      const others = remote.busy.filter((b) => b.device !== me && (mark ? mark.at : Date.now()) - b.at < BUSY);
+      const others = remote.busy.filter((b) => b.device !== me && alive(b));
       if (others.some((b) => !mark || b.at < mark.at || (b.at === mark.at && b.device < me))) throw new Later();
       const locks = await keptLocks();
       await pull(remote, locks);
@@ -338,11 +359,15 @@ async function round() {
       if (fixed.size) await ui.applied(fixed);
       const todo = allDirty(remote.versions);
       if (!todo.length) { settled = true; break; }
-      if (!mark) { await newMark(); continue; } // se vuelve a mirar, ya con la señal puesta
+      if (!mark) { await beat(); continue; } // se vuelve a mirar, ya con la señal puesta
       await push(todo, remote, keepMark);
     }
     if (!settled) again = true;
-  } finally { if (mark) await remove(mark.file).catch(() => {}); }
+  } finally {
+    clearInterval(beating);
+    await renewing?.catch(() => {});
+    if (mark) await remove(mark.file).catch(() => {});
+  }
 }
 
 export function run() {
@@ -360,7 +385,7 @@ export function run() {
     if (again) next = 3000;
   }, (e) => {
     if (e instanceof NoToken) return status('need');
-    if (e instanceof Later) { status('busy', 'Otro aparato está sincronizando. Espero mi turno…'); next = 6000 + Math.random() * 5000; return; }
+    if (e instanceof Later) { status('busy', 'Otro aparato está sincronizando. Espero mi turno (dos minutos como mucho)…'); next = 6000 + Math.random() * 5000; return; }
     console.error(e);
     status('error', explain(e));
     next = 60000;
@@ -392,8 +417,9 @@ function draw() {
     : when ? `Sincronizado con Drive · ${when}` : 'Sincronizar con Drive';
   bar.className = `s-${isOn() ? state : 'off'}`;
   bar.replaceChildren(ui.icon('sync'), ui.h('span', { textContent: text }));
+  shown?.();
 }
-const tap = () => !isOn() ? start() : state === 'need' ? ui.connect() : options();
+const tap = () => !isOn() ? start() : state === 'need' ? ui.connect() : panel();
 const lost = () => { if (isOn() && !ui.token() && !running) status('need'); };
 
 async function start() {
@@ -410,10 +436,41 @@ async function start() {
   status(ui.token() ? 'ok' : 'need');
   if (ui.token()) run(); else ui.connect();
 }
-const options = () => ui.menu('Sincronizar con Google Drive', [
-  ['sync', 'Sincronizar ahora', () => ui.token() ? run() : ui.connect()],
-  ['lock', 'Dejar de sincronizar en este aparato', () => { set('activa', null); clearTimeout(timer); draw(); ui.toast('Desactivado aquí. Tus notas siguen en este aparato y en Drive.'); }],
-]);
+// Sincroniza en ese momento y enseña con qué cuenta y cuántas notas hay a cada lado: comparando
+// esta pantalla en dos aparatos se ve por qué no salen las mismas.
+let shown = null;
+async function panel() {
+  const { h } = ui;
+  const now = h('p', { role: 'status' }), who = h('p', { textContent: 'Cuenta de Google: …' }), count = h('p', { textContent: `Notas en este aparato: ${here()}` }), there = h('p', { textContent: 'Notas en Drive: …' });
+  shown = () => { now.textContent = bar.textContent; };
+  shown();
+  const look = (async () => {
+    for (let i = 0; i < 2; i++) { await run(); if (state === 'ok') break; }
+    count.textContent = `Notas en este aparato: ${here()}`;
+    try {
+      const { versions } = await list();
+      let n = 0;
+      for (const files of versions.values()) { const old = new Set(files.flatMap((v) => v.anc)); if (files.some((v) => v.type === 'note' && !old.has(v.rev))) n++; }
+      there.textContent = `Notas en Drive: ${n}`;
+      const a = await (await ask('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)')).json();
+      who.textContent = `Cuenta de Google: ${a.user?.emailAddress || 'no la dice'}`;
+    } catch (e) {
+      const why = e instanceof NoToken ? 'hay que volver a conectar' : explain(e);
+      for (const p of [there, who]) if (p.textContent.endsWith('…')) p.textContent = p.textContent.slice(0, -1) + why;
+    }
+  })();
+  look.catch(console.error);
+  const what = await ui.dialog((close) => [
+    h('h2', { textContent: 'Sincronizar con Google Drive' }), now, who, count, there,
+    h('p', { textContent: 'La cuenta tiene que ser la misma en todos los aparatos. Los números cuentan también la papelera.' }),
+    h('div', { className: 'acts' }, h('button', { className: 'btn', textContent: 'Dejar de sincronizar aquí', onclick: () => close('off') }),
+      h('button', { className: 'btn primary', textContent: 'Cerrar', onclick: () => close() }))]);
+  shown = null;
+  if (what !== 'off') return;
+  set('activa', null); clearTimeout(timer); draw();
+  ui.toast('Desactivado aquí. Tus notas siguen en este aparato y en Drive.');
+}
+const here = () => [...store.items.values()].filter((r) => r.type === 'note' && !blank(r)).length;
 
 export async function init(pieces) {
   ui = pieces;
