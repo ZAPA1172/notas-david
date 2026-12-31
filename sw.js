@@ -1,5 +1,5 @@
 // Deja la app disponible sin conexión: primero la red, y si no hay, lo guardado.
-const CACHE = 'notas-app-v36';
+const CACHE = 'notas-app-v37';
 const FILES = ['./', 'index.html', 'styles.css', 'js/app.js', 'js/store.js', 'js/sync.js', 'js/html.js', 'js/zip.js', 'js/pdf.js', 'js/import.js', 'js/links.js', 'js/photo.js', 'js/calendar.js', 'js/find.js', 'js/utils.js', 'js/theme.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', (e) => e.waitUntil(
   caches.open(CACHE).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'no-cache' })))).then(() => self.skipWaiting())));
